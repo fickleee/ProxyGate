@@ -283,8 +283,10 @@ def collect_native_smoke(api, report):
         result={"ok":True,"title":"ProxyGate","no_visible_version":True,
                 "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True}
         try:
-            from PIL import ImageGrab
-            ImageGrab.grab().save(report.with_suffix('.png'))
+            # Full-desktop screenshots are restricted to ephemeral GitHub runners.
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                from PIL import ImageGrab
+                ImageGrab.grab().save(report.with_suffix('.png'))
         except Exception as exc:
             result["screenshot_note"]=str(exc)
         atomic_json(report,result)

@@ -17,3 +17,5 @@ local/
 /status.json
 /control.json
 .DS_Store
+smoke-results/
+release-assets/
