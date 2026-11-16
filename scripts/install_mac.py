@@ -12,7 +12,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import DATA_DIR, CONFIG, FileLock, ensure_data, read_status
+from runtime import DATA_DIR, CONFIG, FileLock, ensure_data, read_status, VERSION
 
 APP = Path('/Applications/ProxyGate.app')
 EXTERNAL = Path('/Applications/ProxyBridge.app')
@@ -72,7 +72,7 @@ def bridge_ready(offset, timeout=40):
 
 def main(source):
     info = plistlib.loads((source/'Contents/Info.plist').read_bytes())
-    if info.get('CFBundleIdentifier') != 'com.zihan.proxygate' or info.get('CFBundleShortVersionString') != '2.1.1':
+    if info.get('CFBundleIdentifier') != 'com.zihan.proxygate' or info.get('CFBundleShortVersionString') != VERSION:
         raise RuntimeError('Unexpected application')
     nested = source/'Contents/Helpers/ProxyBridge.app'
     if not nested.exists():
@@ -157,7 +157,7 @@ def main(source):
         if sha(PROFILE)!=before_profile:
             raise RuntimeError('Existing routing profile changed unexpectedly')
         run(['codesign','--verify','--deep','--strict',str(APP)],check=True)
-        result={'installed':True,'version':'2.1.1','single_application':str(APP),
+        result={'installed':True,'version':VERSION,'single_application':str(APP),
                 'embedded_controller':str(HELPER),'external_app_removed':not EXTERNAL.exists(),
                 'profile_unchanged':True,'fresh_embedded_restart_passed':True,'backup':str(backup),'checks':checks}
         (DATA_DIR/'installation.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))

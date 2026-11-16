@@ -61,15 +61,26 @@ class GatewayTests(unittest.TestCase):
             kill.assert_not_called()
 
     def test_unreachable_never_selected(self):
-        self.gate.check_backend = lambda p: (-1, False, 40, 'HTTP 403')
+        self.gate.check_backend = lambda p: (-1, False, 40, 'HTTP 403', 403)
         self.gate.refresh(True)
         self.assertIsNone(self.gate.picked)
+
+    def test_successful_probe_clears_error_and_exposes_fresh_http_status(self):
+        self.assertIsNone(self.gate.status()["probe_age_seconds"])
+        self.gate.error = "previous probe failed"
+        self.gate.running = True
+        self.gate.check_backend = lambda p: (100000, True, 20, '可达', 401)
+        self.gate.refresh(True)
+        state = self.gate.status()
+        self.assertEqual(state["error"], "")
+        self.assertLess(state["probe_age_seconds"], 1)
+        self.assertEqual(state["results"]["A:%d" % self.cfg['backends'][0]['port']]["http_status"], 401)
 
     def test_disabled_survives_reload_and_discovery(self):
         cfg=copy.deepcopy(self.cfg); cfg['auto_discover']=True; cfg['backends'][0]['enabled']=False
         self.gate.save_config(cfg)
         self.gate.discover_ports=lambda:[cfg['backends'][0]['port']]
-        self.gate.check_backend=lambda p:(500,True,20,'可达')
+        self.gate.check_backend=lambda p:(500,True,20,'可达',401)
         self.gate.refresh(True)
         self.assertFalse(self.gate.load_config()['backends'][0]['enabled'])
         self.assertIsNone(self.gate.picked)
@@ -78,7 +89,7 @@ class GatewayTests(unittest.TestCase):
         cfg=copy.deepcopy(self.cfg); cfg['preferred_port']=cfg['backends'][0]['port']
         cfg['backends'].append({'name':'B','port':free_port(),'enabled':True})
         self.gate.save_config(cfg)
-        self.gate.check_backend=lambda p:(-1,False,20,'拒绝') if p==cfg['preferred_port'] else (500,True,20,'可达')
+        self.gate.check_backend=lambda p:(-1,False,20,'拒绝',403) if p==cfg['preferred_port'] else (500,True,20,'可达',401)
         self.gate.refresh(True)
         self.assertEqual(self.gate.picked[1],'B')
         self.assertEqual(self.gate.cfg['preferred_port'],cfg['preferred_port'])
@@ -100,12 +111,12 @@ class GatewayTests(unittest.TestCase):
         self.gate.save_config({**self.cfg,'auto_discover':True})
         self.gate.discover_ports=lambda:[self.cfg['listen_port']]
         checked=[]
-        def probe(p): checked.append(p);return (500,True,30,'可达')
+        def probe(p): checked.append(p);return (500,True,30,'可达',401)
         self.gate.check_backend=probe;self.gate.refresh(True)
         self.assertNotIn(self.cfg['listen_port'],checked)
 
     def test_stop_restart_and_busy_port(self):
-        self.gate.check_backend=lambda p:(-1000,False,None,'离线')
+        self.gate.check_backend=lambda p:(-1000,False,None,'离线',None)
         self.assertTrue(self.gate.start()[0]);self.gate.stop()
         self.assertTrue(self.gate.start()[0])
         other=Gateway(self.root/'config.json',self.root/'other.json',self.root/'other.log')
@@ -119,7 +130,7 @@ class GatewayTests(unittest.TestCase):
             conn,_=srv.accept();payload.append(conn.recv(128));conn.sendall(b'ACK');conn.close();srv.close()
         thread=threading.Thread(target=accept,daemon=True);thread.start()
         cfg=copy.deepcopy(self.cfg);cfg['backends']=[{'name':'A','port':first,'enabled':True},{'name':'B','port':second,'enabled':True}]
-        self.gate.save_config(cfg);self.gate.check_backend=lambda p:(500,True,10,'可达')
+        self.gate.save_config(cfg);self.gate.check_backend=lambda p:(500,True,10,'可达',401)
         self.gate.start()
         with socket.create_connection(('127.0.0.1',self.cfg['listen_port']),2) as c:
             c.settimeout(3);c.sendall(b'unique-request');self.assertEqual(c.recv(128),b'ACK')
@@ -143,7 +154,7 @@ class GatewayTests(unittest.TestCase):
             finally:servers[i].close()
         for i in range(2):threading.Thread(target=accept,args=(i,),daemon=True).start()
         self.gate.save_config({**self.cfg,'backends':[{'name':n,'port':p,'enabled':True} for n,p in zip(['A','B'],ports)]})
-        self.gate.check_backend=lambda p:(500,True,10,'可达');self.gate.start()
+        self.gate.check_backend=lambda p:(500,True,10,'可达',401);self.gate.start()
         with socket.create_connection(('127.0.0.1',self.cfg['listen_port']),2) as c:
             c.settimeout(2);c.sendall(b'no-replay');c.recv(1)
         time.sleep(1.1);self.assertEqual(seen,[1,0])

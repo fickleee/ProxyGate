@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from tray_status import tray_presentation
 from proxygate_core import VERSION, atomic_json, validate_config, valid_port
 from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
@@ -16,6 +17,7 @@ from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOU
 
 _window = None
 _tray = None
+_tray_state = None
 _quitting = False
 _bridge_cache = (0, {})
 
@@ -260,6 +262,19 @@ def show_window(*args):
         _window.restore()
 
 
+def watch_tray(update):
+    previous = None
+    while not _quitting:
+        try:
+            state = tray_presentation(read_status())
+        except (OSError, ValueError, subprocess.SubprocessError):
+            state = tray_presentation(None)
+        if state != previous:
+            update(*state)
+            previous = state
+        time.sleep(1)
+
+
 def collect_native_smoke(api, report):
     """Exercise real WebView controls only in an explicitly isolated CI run."""
     try:
@@ -280,8 +295,37 @@ def collect_native_smoke(api, report):
         wait_js("document.getElementById('mode').textContent.startsWith('手动优先')")
         _window.evaluate_js("document.getElementById('auto').click()")
         wait_js("document.getElementById('mode').textContent === '自动选择'")
+        transitions = []
+        def wait_tray(color, http_status=None):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                state = _tray_state
+                if state and state["color"] == color and (http_status is None or str(http_status) in state["title"]):
+                    assert state["icon_matches_asset"], state
+                    assert not state.get("template", False), state
+                    if IS_MAC:
+                        assert state["native_image"] == "ProxyGate-" + color, state
+                    transitions.append(dict(state))
+                    return
+                time.sleep(.1)
+            raise TimeoutError("Native tray did not become " + color)
+        wait_tray("green")
+        _window.hide()
+        assert api.command("stop")["ok"]
+        wait_tray("gray")
+        assert api.command("start")["ok"]
+        wait_tray("green")
+        response_code = DATA_DIR / "smoke-http-status"
+        for code, color in [(403, "red"), (429, "amber"), (503, "amber"), (401, "green")]:
+            response_code.write_text(str(code), encoding="ascii")
+            assert api.command("refresh")["ok"]
+            wait_tray(color, code if color == "amber" else None)
+            if color == "amber":
+                assert str(code) in _tray_state["title"], _tray_state
+        show_window()
         result={"ok":True,"title":"ProxyGate","no_visible_version":True,
-                "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True}
+                "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True,
+                "tray_transitions":transitions,"tray_updates_while_window_hidden":True}
         try:
             # Full-desktop screenshots are restricted to ephemeral GitHub runners.
             if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -309,7 +353,7 @@ def main():
         smoke_report=Path(sys.argv[sys.argv.index("--smoke-report")+1]).resolve()
         if not smoke_report.is_relative_to(DATA_DIR.resolve()):
             raise ValueError("Smoke report must remain inside isolated data")
-    global _window, _tray
+    global _window, _tray, _quitting
     try:
         gui_lock = FileLock(DATA_DIR / "gui.lock")
     except OSError:
@@ -366,8 +410,23 @@ def main():
                 AppKit.NSApplication.sharedApplication().setDelegate_(delegate)
                 handler = TrayHandler.alloc().init()
                 item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(AppKit.NSVariableStatusItemLength)
-                item.button().setTitle_("⇄")
-                item.button().setToolTip_("ProxyGate · 代理管理")
+                images = {}
+                for color in ("green", "red", "amber", "gray"):
+                    image = AppKit.NSImage.alloc().initWithContentsOfFile_(str(RESOURCE_DIR / ("assets/tray-%s.png" % color)))
+                    image.setSize_((18, 18))
+                    image.setTemplate_(False)
+                    image.setName_("ProxyGate-" + color)
+                    images[color] = image
+                def apply_status(color, title):
+                    global _tray_state
+                    button = item.button()
+                    button.setImage_(images[color])
+                    button.setToolTip_(title)
+                    _tray_state = {"color": color, "title": str(button.toolTip()),
+                                   "native_image": str(button.image().name()),
+                                   "icon_matches_asset": button.image() == images[color],
+                                   "template": bool(button.image().isTemplate())}
+                apply_status(*tray_presentation(read_status()))
                 menu = AppKit.NSMenu.alloc().initWithTitle_("ProxyGate")
                 for title, action in [("打开代理管理", "show:"), ("退出界面（代理继续运行）", "quit:")]:
                     entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
@@ -375,16 +434,29 @@ def main():
                 item.setMenu_(menu)
                 _tray = (item, handler, delegate)
                 tray_ready.set()
+                threading.Thread(target=watch_tray, args=(lambda color, title: AppHelper.callAfter(apply_status, color, title),), daemon=True).start()
             AppHelper.callAfter(create_tray)
         else:
             import pystray
             from PIL import Image
-            _tray = pystray.Icon("ProxyGate", Image.open(RESOURCE_DIR / "assets/AppIcon.ico"), "ProxyGate",
+            images = {color: Image.open(RESOURCE_DIR / ("assets/tray-%s.png" % color)).convert("RGBA")
+                      for color in ("green", "red", "amber", "gray")}
+            _tray = pystray.Icon("ProxyGate", images["gray"], "ProxyGate · 正在读取状态",
                                  menu=pystray.Menu(pystray.MenuItem("打开代理管理", show_window, default=True),
                                                    pystray.MenuItem("退出界面（代理继续运行）", lambda *args: api.quitApp())))
-            tray_ready.set()
-            _tray.run()
+            def ready(icon):
+                icon.visible = True
+                tray_ready.set()
+                def apply_status(color, title):
+                    global _tray_state
+                    icon.icon = images[color]
+                    icon.title = title
+                    _tray_state = {"color": color, "title": icon.title,
+                                   "icon_matches_asset": icon.icon is images[color]}
+                watch_tray(apply_status)
+            _tray.run(ready)
     webview.start(background, debug=False)
+    _quitting = True
     if IS_WIN and _tray:
         _tray.stop()
     gui_lock.close()

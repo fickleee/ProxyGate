@@ -47,6 +47,7 @@ def main():
         if not openssl:raise RuntimeError('OpenSSL is required by the isolated smoke test')
         subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=api.openai.com','-addext','subjectAltName=DNS:api.openai.com'],capture_output=True,check=True)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
+        response_code=data/'smoke-http-status';response_code.write_text('401',encoding='ascii')
         counts={'tls_probes':0,'forwarded_requests':0}
         class ProxyHandler(socketserver.BaseRequestHandler):
             def handle(self):
@@ -59,7 +60,8 @@ def main():
                     sock.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
                     with context.wrap_socket(sock,server_side=True) as secured:
                         secured.recv(4096);counts['tls_probes']+=1
-                        secured.sendall(b'HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                        code=int(response_code.read_text(encoding='ascii'))
+                        secured.sendall(('HTTP/1.1 %d Smoke response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'%code).encode())
                 else:
                     counts['forwarded_requests']+=1;body=b'proxygate-smoke-ok'
                     sock.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: '+str(len(body)).encode()+b'\r\nConnection: close\r\n\r\n'+body)

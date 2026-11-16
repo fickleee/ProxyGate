@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
 IDLE_TIMEOUT = 600
@@ -151,7 +151,7 @@ class Gateway:
             sock.sendall(("CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n" % (TARGET_HOST, TARGET_HOST)).encode())
             status = self.read_line(sock, deadline).split()
             if len(status) < 2 or not status[0].startswith(b"HTTP/") or status[1] != b"200":
-                return (-1000, False, None, "不支持 HTTP 代理")
+                return (-1000, False, None, "不支持 HTTP 代理", None)
             total = 0
             while True:
                 line = self.read_line(sock, deadline)
@@ -170,16 +170,16 @@ class Gateway:
             code = int(status[1])
             latency = (time.monotonic() - start) * 1000
             if 200 <= code < 300 or code == 401:
-                return (100000 - latency, True, latency, "可达")
+                return (100000 - latency, True, latency, "可达", code)
             if code == 429 or 500 <= code < 600:
-                return (10000 - latency, True, latency, "目标服务暂时受限 · %d" % code)
-            return (-1, False, latency, "探测被拒 · HTTP %d" % code)
+                return (10000 - latency, True, latency, "目标服务暂时受限 · %d" % code, code)
+            return (-1, False, latency, "探测被拒 · HTTP %d" % code, code)
         except ssl.SSLError:
-            return (-1000, False, None, "TLS 校验失败")
+            return (-1000, False, None, "TLS 校验失败", None)
         except (TimeoutError, socket.timeout):
-            return (-1000, False, None, "探测超时")
+            return (-1000, False, None, "探测超时", None)
         except Exception:
-            return (-1000, False, None, "离线或无法转发")
+            return (-1000, False, None, "离线或无法转发", None)
         finally:
             if sock:
                 sock.close()
@@ -243,6 +243,8 @@ class Gateway:
                     self.log("当前出口 → " + ("%s · %d" % (best[1], best[0]) if best else "暂无可用代理"))
                 self.picked, self.results, self._candidates = best, results, candidates
                 self.checked_at = time.monotonic()
+                if self.running:
+                    self.error = ""
             self.write_state()
         finally:
             self._probe_lock.release()
@@ -388,6 +390,8 @@ class Gateway:
                 if p not in known and self.results.get("%s:%d" % (n, p), (0, False))[1]:
                     rows.append({"name": n, "port": p, "enabled": True, "discovered": True})
             return {"version": VERSION, "instance": getattr(self, "instance", None), "pid": os.getpid(), "updated_at": time.time(),
+                    "probe_age_seconds": round(time.monotonic() - self.checked_at, 1) if self.checked_at else None,
+                    "probe_interval": cfg.get("probe_interval", 10),
                     "running": self.running, "listen_port": cfg.get("listen_port", 7890),
                     "shadow_port": cfg.get("shadow_port"), "shadow_active": self._shadow is not None,
                     "picked": self.picked[0] if self.picked else None,
@@ -395,7 +399,7 @@ class Gateway:
                     "preferred_port": cfg.get("preferred_port"), "auto_discover": cfg.get("auto_discover", True),
                     "backends": rows, "error": self.error, "logs": self.logs[-40:],
                     "results": {k: {"reachable": v[1], "latency_ms": round(v[2]) if v[2] is not None else None,
-                                     "note": v[3]} for k, v in self.results.items()}}
+                                     "note": v[3], "http_status": v[4]} for k, v in self.results.items()}}
 
     def write_state(self):
         st = self.status()

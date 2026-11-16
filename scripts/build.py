@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root))
+from proxygate_core import VERSION
 mac = platform.system() == 'Darwin'
 dist = root / ('build-output.noindex' if mac else 'dist')
 args = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--name', 'ProxyGate', '--windowed',
@@ -32,7 +34,7 @@ if mac:
     subprocess.run(['ditto', str(vendor), str(helper)], check=True)
     p = app/'Contents/Info.plist'
     info = plistlib.loads(p.read_bytes())
-    info.update(CFBundleShortVersionString='2.1.1', CFBundleVersion='211',
+    info.update(CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                 NSLocalNetworkUsageDescription='检测正在使用的本机代理软件。')
     p.write_bytes(plistlib.dumps(info))
     notices = app/'Contents/Resources/ThirdPartyNotices'
