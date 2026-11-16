@@ -53,6 +53,12 @@ def port_busy():
 
 
 def bootstrap(label):
+    # bootout can return before launchd has removed a terminating KeepAlive job.
+    deadline = time.monotonic() + 10
+    while run(['launchctl', 'print', DOMAIN+'/'+label], 5).returncode == 0:
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Previous service has not finished exiting: '+label)
+        time.sleep(.2)
     run(['launchctl', 'enable', DOMAIN+'/'+label], check=True)
     run(['launchctl', 'bootstrap', DOMAIN, str(AGENTS/(label+'.plist'))], check=True)
 

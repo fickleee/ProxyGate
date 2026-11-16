@@ -182,6 +182,14 @@ class ProbeStabilityTests(unittest.TestCase):
             app.isTerminated.return_value = True
             self.assertFalse(flyingbird_running())
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS launchd installer")
+    def test_installer_waits_for_old_launchd_job_to_exit(self):
+        from scripts import install_mac
+        with patch.object(install_mac, "run", side_effect=[Mock(returncode=0), Mock(returncode=1), Mock(), Mock()]) as run, \
+             patch.object(install_mac.time, "sleep"):
+            install_mac.bootstrap("com.zihan.chatgpt-proxybridge")
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ["print", "print", "enable", "bootstrap"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
