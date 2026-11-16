@@ -60,6 +60,21 @@ class GatewayTests(unittest.TestCase):
             self.assertTrue(runtime.process_exists(1234))
             kill.assert_not_called()
 
+    def test_frozen_windows_engine_has_independent_bundle(self):
+        import runtime
+        from unittest.mock import patch
+        with patch.object(runtime,'IS_WIN',True), patch.object(runtime,'IS_MAC',False), \
+             patch.object(runtime,'FROZEN',True), patch.object(runtime,'LOG',self.root/'engine.log'), \
+             patch.object(runtime,'ensure_data',return_value=self.cfg), \
+             patch.object(runtime,'read_status',side_effect=[None,{'running':True}]), \
+             patch.object(socket,'socket') as sock, patch.object(runtime.subprocess,'Popen') as spawn, \
+             patch.dict(os.environ,{'PROXYGATE_DATA_DIR':str(self.root)}):
+            sock.return_value.connect_ex.return_value = 1
+            self.assertTrue(runtime.spawn_engine()['ok'])
+            env=spawn.call_args.kwargs['env']
+            self.assertEqual(env['PYINSTALLER_RESET_ENVIRONMENT'],'1')
+            self.assertEqual(env['PROXYGATE_DATA_DIR'],str(self.root))
+
     def test_unreachable_never_selected(self):
         self.gate.check_backend = lambda p: (-1, False, 40, 'HTTP 403')
         self.gate.refresh(True)
