@@ -55,7 +55,15 @@ def atomic_json(path, data):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        for attempt in range(8):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError as exc:
+                # Windows readers can briefly deny replacement without FILE_SHARE_DELETE.
+                if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 7:
+                    raise
+                time.sleep(.02 * (attempt + 1))
     finally:
         tmp.unlink(missing_ok=True)
 
