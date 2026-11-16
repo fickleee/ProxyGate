@@ -34,7 +34,7 @@ class GatewayTests(unittest.TestCase):
     def test_bridge_restart_reloads_only_its_service(self):
         import runtime
         from unittest.mock import patch
-        with patch.object(runtime,'IS_MAC',True), patch.object(runtime.subprocess,'run') as run:
+        with patch.object(runtime,'IS_MAC',True), patch.object(runtime.os,'getuid',return_value=501,create=True), patch.object(runtime.subprocess,'run') as run:
             runtime.restart_bridge_service()
             calls=[call.args[0] for call in run.call_args_list]
             self.assertEqual(calls[0][1],'bootout')
