@@ -1,0 +1,18 @@
+# 开发与发布
+
+使用 Python 3.13，在隔离环境安装对应平台的 requirements 文件。不同系统分别原生构建；PyInstaller 不进行跨系统编译。
+
+```sh
+python -m venv .venv
+# 激活后，安装 requirements-macos.txt 或 requirements-windows.txt
+python -m unittest discover -s tests -v
+python scripts/build.py
+```
+
+Mac 新构建机先运行 `python scripts/fetch_proxybridge.py`，把输出的官方 App 路径设置为环境变量 `PROXYBRIDGE_APP`。下载固定版本并核对 SHA256，提取后校验原签名，不在构建机激活扩展，也不重新签名官方组件。Mac 输出位于 `build-output.noindex/ProxyGate.app`；Windows 输出位于 `dist/ProxyGate.exe`。
+
+`PROXYGATE_DATA_DIR` 可将运行数据隔离到临时目录。不要把真实配置、profiles、证书私钥、令牌、旧构建或验收日志提交到仓库。
+
+界面和下载文件名只使用产品名及平台。内部构建版本与 Git 标签用于追踪产物、校验和回滚，不展示在主界面。
+
+发布前必须：原生回归通过、打包程序的网关集成检查通过、原生窗口检查通过；所有上传资产来自对应的已验证提交。发布说明要说明未验收的设备、系统和安装场景。第三方组件原许可证必须随包保留。

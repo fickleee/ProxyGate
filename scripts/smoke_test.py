@@ -1,0 +1,102 @@
+"""Run the packaged engine and native GUI against a temporary TLS HTTP proxy."""
+import argparse
+import json
+import os
+import shutil
+import socket
+import socketserver
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def wait_for(check, timeout=50):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        try:
+            value=check()
+            if value:return value
+        except (OSError, ValueError, KeyError):pass
+        time.sleep(.2)
+    raise TimeoutError('Packaged application did not reach the expected state')
+
+
+def terminate(process):
+    if process is None or process.poll() is not None:return
+    if os.name=='nt':
+        subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],capture_output=True)
+    else:process.terminate()
+    process.wait(timeout=15)
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('executable',type=Path);parser.add_argument('--output',type=Path,required=True)
+    args=parser.parse_args();exe=args.executable.resolve();args.output.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='proxygate-smoke-') as tmp:
+        data=Path(tmp);cert=data/'cert.pem';key=data/'key.pem'
+        openssl=shutil.which('openssl')
+        if not openssl:
+            openssl=next((p for p in ['C:/Program Files/Git/usr/bin/openssl.exe','C:/Program Files/OpenSSL/bin/openssl.exe'] if Path(p).exists()),None)
+        if not openssl:raise RuntimeError('OpenSSL is required by the isolated smoke test')
+        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=api.openai.com','-addext','subjectAltName=DNS:api.openai.com'],capture_output=True,check=True)
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
+        counts={'tls_probes':0,'forwarded_requests':0}
+        class ProxyHandler(socketserver.BaseRequestHandler):
+            def handle(self):
+                sock=self.request;sock.settimeout(10);payload=b''
+                while b'\r\n\r\n' not in payload and len(payload)<16384:
+                    part=sock.recv(1024)
+                    if not part:return
+                    payload+=part
+                if payload.startswith(b'CONNECT '):
+                    sock.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                    with context.wrap_socket(sock,server_side=True) as secured:
+                        secured.recv(4096);counts['tls_probes']+=1
+                        secured.sendall(b'HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                else:
+                    counts['forwarded_requests']+=1;body=b'proxygate-smoke-ok'
+                    sock.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: '+str(len(body)).encode()+b'\r\nConnection: close\r\n\r\n'+body)
+        class Server(socketserver.ThreadingTCPServer):
+            allow_reuse_address=True;daemon_threads=True
+        server=Server(('127.0.0.1',0),ProxyHandler);threading.Thread(target=server.serve_forever,daemon=True).start()
+        probe=socket.socket();probe.bind(('127.0.0.1',0));port=probe.getsockname()[1];probe.close()
+        config={'listen_port':port,'auto_discover':False,'probe_interval':10,'shadow_port':None,'preferred_port':None,
+                'backends':[{'name':'Smoke proxy','port':server.server_address[1],'enabled':True}]}
+        (data/'config.json').write_text(json.dumps(config))
+        os.environ['PROXYGATE_DATA_DIR']=str(data)
+        env=os.environ.copy();env['SSL_CERT_FILE']=str(cert)
+        sys.path.insert(0,str(ROOT));import runtime
+        engine=gui=None
+        try:
+            with (args.output/'engine.log').open('wb') as log:
+                engine=subprocess.Popen([str(exe),'--engine'],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+            status=wait_for(lambda:(s if s and s.get('picked')==server.server_address[1] else None) if (s:=runtime.read_status()) else None)
+            opener=urllib.request.build_opener(urllib.request.ProxyHandler({'http':'http://127.0.0.1:%d'%port}))
+            with opener.open('http://proxygate.smoke/ready',timeout=10) as response:
+                assert response.read()==b'proxygate-smoke-ok'
+            assert runtime.request('refresh')['ok']
+            report=data/'gui-smoke.json'
+            with (args.output/'gui.log').open('wb') as log:
+                gui=subprocess.Popen([str(exe),'--smoke-report',str(report)],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+            ui=wait_for(lambda:json.loads(report.read_text()) if report.exists() else None,75)
+            if not ui.get('ok'):raise AssertionError(ui)
+            gui.wait(timeout=20)
+            screenshot=data/'gui-smoke.png'
+            if screenshot.exists():shutil.copy2(screenshot,args.output/'native-window.png')
+            final={'packaged_engine':True,'native_gui':ui,'tls_probes':counts['tls_probes'],
+                   'forwarded_requests':counts['forwarded_requests'],'status_read_after_gui_exit':bool(runtime.read_status())}
+            assert final['tls_probes']>0 and final['forwarded_requests']>0 and final['status_read_after_gui_exit']
+            (args.output/'smoke.json').write_text(json.dumps(final,ensure_ascii=False,indent=2))
+            print(json.dumps(final,ensure_ascii=False))
+        finally:
+            terminate(gui);terminate(engine);server.shutdown();server.server_close()
+
+
+if __name__=='__main__':main()

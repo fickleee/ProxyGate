@@ -1,0 +1,399 @@
+"""One native GUI for the shared gateway and existing platform adapters."""
+import copy
+import json
+import os
+import platform
+import plistlib
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from proxygate_core import VERSION, atomic_json, validate_config, valid_port
+from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
+                     LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
+                     spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service)
+
+_window = None
+_tray = None
+_quitting = False
+_bridge_cache = (0, {})
+
+
+def bridge_status():
+    global _bridge_cache
+    if not IS_MAC:
+        return {"supported": False, "label": "使用本地代理地址接入"}
+    if time.monotonic() - _bridge_cache[0] < 8:
+        return _bridge_cache[1]
+    installed = bridge_app().exists()
+    result = {"supported": True, "installed": installed, "active": False, "running": False,
+              "port": None, "label": "未安装应用接入组件"}
+    try:
+        ext = subprocess.run(["systemextensionsctl", "list"], capture_output=True, text=True, timeout=4).stdout
+        result["active"] = any("com.interceptsuite.ProxyBridge.extension" in line and "[activated enabled]" in line for line in ext.splitlines())
+        service = subprocess.run(["launchctl", "print", "gui/%d/com.zihan.chatgpt-proxybridge" % os.getuid()], capture_output=True, text=True, timeout=4).stdout
+        result["running"] = "state = running" in service
+        profile = Path.home() / ".proxy-gate/chatgpt-proxybridge.pbprofile"
+        if profile.exists():
+            cfg = json.loads(profile.read_text())
+            result["port"] = next((p["port"] for p in cfg.get("proxyConfigs", []) if p.get("id") == "proxygate-local"), None)
+        result["label"] = ("定向接入已连接" if result["active"] and result["running"] else
+                           "组件已安装 · 需要启用或重连" if installed else result["label"])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        result["label"] = "应用接入状态暂时无法读取"
+    _bridge_cache = (time.monotonic(), result)
+    return result
+
+
+def read_config():
+    return validate_config(json.loads(CONFIG.read_text(encoding="utf-8")))
+
+
+def system_summary():
+    if not IS_MAC:
+        return "通过下方本地地址接入应用"
+    try:
+        out = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=3).stdout
+        import re
+        enabled = re.search(r"HTTPSEnable\s*:\s*1", out)
+        port = re.search(r"HTTPSPort\s*:\s*(\d+)", out)
+        return "系统 HTTPS 代理 · %s" % port[1] if enabled and port else "系统 HTTPS 代理未开启"
+    except (OSError, subprocess.SubprocessError):
+        return "系统代理状态暂时无法读取"
+
+
+class Api:
+    def getStatus(self):
+        cfg = read_config()
+        st = read_status()
+        if st is None:
+            legacy = {}
+            if LEGACY_DIR:
+                try:
+                    legacy = json.loads((LEGACY_DIR / "state.json").read_text())
+                except (OSError, ValueError):
+                    pass
+            st = {"running": False, "picked": None, "picked_name": None, "backends": cfg["backends"],
+                  "listen_port": cfg["listen_port"], "preferred_port": cfg["preferred_port"],
+                  "auto_discover": cfg["auto_discover"], "results": {}, "logs": [], "managed": False,
+                  "legacy": legacy.get("picked"), "error": "当前网关尚未由统一版接管"}
+        else:
+            st["managed"] = True
+        bridge = dict(bridge_status())
+        if bridge.get("running") and bridge.get("port") != cfg["listen_port"]:
+            bridge["label"] = "现有应用接入指向端口 %s" % bridge.get("port")
+        st.update(version=VERSION, platform="macOS" if IS_MAC else "Windows", bridge=bridge,
+                  autostart=self.isAutostart(), system_summary=system_summary(),
+                  data_dir=str(DATA_DIR), can_change_port=not (IS_MAC and bridge_status().get("running")))
+        return st
+
+    def _configure(self, fn):
+        try:
+            cfg = read_config()
+            fn(cfg)
+            return request("configure", validate_config(cfg))
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def saveBackend(self, old_port, name, port):
+        def edit(cfg):
+            p = valid_port(port)
+            name_value = str(name).strip()
+            if not name_value:
+                raise ValueError("请输入软件名称")
+            old = int(old_port) if old_port else None
+            if any(b["port"] == p and b["port"] != old for b in cfg["backends"]):
+                raise ValueError("这个端口已经在列表中")
+            row = next((b for b in cfg["backends"] if b["port"] == old), None)
+            if row:
+                row.update(name=name_value, port=p)
+                if cfg["preferred_port"] == old:
+                    cfg["preferred_port"] = p
+            else:
+                cfg["backends"].append({"name": name_value, "port": p, "enabled": True})
+        return self._configure(edit)
+
+    def toggleBackend(self, port):
+        def edit(cfg):
+            row = next(b for b in cfg["backends"] if b["port"] == int(port))
+            row["enabled"] = not row["enabled"]
+            if not row["enabled"] and cfg["preferred_port"] == row["port"]:
+                cfg["preferred_port"] = None
+        return self._configure(edit)
+
+    def removeBackend(self, port):
+        def edit(cfg):
+            cfg["backends"] = [b for b in cfg["backends"] if b["port"] != int(port)]
+            if cfg["preferred_port"] == int(port):
+                cfg["preferred_port"] = None
+        return self._configure(edit)
+
+    def selectBackend(self, port):
+        def edit(cfg):
+            p = valid_port(port) if port else None
+            if p and not any(b["port"] == p and b["enabled"] for b in cfg["backends"]):
+                raise ValueError("请先将代理添加到列表并启用")
+            cfg["preferred_port"] = p
+        return self._configure(edit)
+
+    def setAutoDiscover(self, value):
+        return self._configure(lambda cfg: cfg.update(auto_discover=bool(value)))
+
+    def setListenPort(self, value):
+        if IS_MAC and bridge_status().get("running"):
+            return {"ok": False, "msg": "当前入口与应用接入组件共用，保留现有端口"}
+        return self._configure(lambda cfg: cfg.update(listen_port=valid_port(value)))
+
+    def command(self, action):
+        if action not in ("start", "stop", "refresh"):
+            return {"ok": False, "msg": "不支持的操作"}
+        try:
+            if not read_status():
+                started = spawn_engine()
+                if not started["ok"]:
+                    return started
+            return request(action)
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def reconnectBridge(self):
+        global _bridge_cache
+        try:
+            st = read_status()
+            bridge = bridge_status()
+            if not st or not st["running"] or not st["picked"]:
+                raise ValueError("请先启动网关并确认有可用出口")
+            if not bridge.get("active"):
+                raise ValueError("请先在系统设置中启用既有的网络扩展")
+            if bridge.get("port") != st["listen_port"]:
+                raise ValueError("组件端口与网关不一致，未修改现有规则")
+            restart_bridge_service()
+            _bridge_cache = (0, {})
+            return {"ok": True, "msg": "正在重连应用接入"}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def isAutostart(self):
+        try:
+            if IS_WIN:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                    return bool(winreg.QueryValueEx(key, "ProxyGate")[0])
+            path = Path.home() / "Library/LaunchAgents/com.zihan.proxygate.plist"
+            if not path.exists():
+                return False
+            out = subprocess.run(["launchctl", "print-disabled", "gui/%d" % os.getuid()], capture_output=True, text=True, timeout=3).stdout
+            return '"com.zihan.proxygate" => true' not in out
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def setAutostart(self, enabled):
+        try:
+            if IS_WIN:
+                import winreg
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                    if enabled:
+                        winreg.SetValueEx(key, "ProxyGate", 0, winreg.REG_SZ, subprocess.list2cmdline(launch_command() + ["--background"]))
+                    else:
+                        try:
+                            winreg.DeleteValue(key, "ProxyGate")
+                        except FileNotFoundError:
+                            pass
+            else:
+                if os.environ.get("PROXYGATE_DATA_DIR"):
+                    raise ValueError("验收模式不修改登录设置")
+                path = Path.home() / "Library/LaunchAgents/com.zihan.proxygate.plist"
+                if not path.exists():
+                    raise ValueError("请先将统一版安装到应用程序")
+                for label in ["com.zihan.proxygate", "com.zihan.proxy-gate"]:
+                    proc = subprocess.run(["launchctl", "enable" if enabled else "disable", "gui/%d/%s" % (os.getuid(), label)], capture_output=True, timeout=5)
+                    if proc.returncode:
+                        raise ValueError("登录设置更新失败")
+            return {"ok": True, "msg": "已开启开机运行" if enabled else "已关闭开机运行"}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def exportConfig(self):
+        try:
+            import webview
+            result = _window.create_file_dialog(webview.FileDialog.SAVE, save_filename="ProxyGate.json", file_types=("JSON (*.json)",))
+            if not result:
+                return {"ok": True, "msg": "已取消"}
+            atomic_json(result[0], read_config())
+            return {"ok": True, "msg": "配置已导出"}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def importConfig(self):
+        try:
+            import webview
+            result = _window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False, file_types=("JSON (*.json)",))
+            if not result:
+                return {"ok": True, "msg": "已取消"}
+            cfg = validate_config(json.loads(Path(result[0]).read_text(encoding="utf-8")))
+            # Port, compatibility and login settings belong to this machine.
+            current = read_config()
+            cfg["listen_port"], cfg["shadow_port"] = current["listen_port"], current["shadow_port"]
+            return request("configure", validate_config(cfg))
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def openData(self):
+        if IS_MAC:
+            subprocess.Popen(["open", str(DATA_DIR)])
+        else:
+            os.startfile(DATA_DIR)
+        return {"ok": True}
+
+    def quitApp(self):
+        global _quitting
+        _quitting = True
+        # Only the GUI process exits; the separately managed gateway keeps forwarding.
+        threading.Timer(.3, lambda: os._exit(0)).start()
+        return {"ok": True}
+
+
+def show_window(*args):
+    if _window:
+        _window.show()
+        _window.restore()
+
+
+def collect_native_smoke(api, report):
+    """Exercise real WebView controls only in an explicitly isolated CI run."""
+    try:
+        if not _window.events.loaded.wait(30):
+            raise TimeoutError("Native WebView did not load")
+        def wait_js(expression, timeout=40):
+            deadline=time.monotonic()+timeout
+            while time.monotonic()<deadline:
+                value=_window.evaluate_js(expression)
+                if value:return value
+                time.sleep(.2)
+            raise TimeoutError("Native GUI state did not settle")
+        wait_js("document.getElementById('exit').textContent === 'Smoke proxy'")
+        assert _window.evaluate_js("document.title") == "ProxyGate"
+        assert _window.evaluate_js("document.getElementById('version') === null")
+        wait_js("Boolean(document.querySelector('[data-action=select]:not(:disabled)'))")
+        _window.evaluate_js("document.querySelector('[data-action=select]:not(:disabled)').click()")
+        wait_js("document.getElementById('mode').textContent.startsWith('手动优先')")
+        _window.evaluate_js("document.getElementById('auto').click()")
+        wait_js("document.getElementById('mode').textContent === '自动选择'")
+        result={"ok":True,"title":"ProxyGate","no_visible_version":True,
+                "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True}
+        try:
+            from PIL import ImageGrab
+            ImageGrab.grab().save(report.with_suffix('.png'))
+        except Exception as exc:
+            result["screenshot_note"]=str(exc)
+        atomic_json(report,result)
+    except Exception as exc:
+        atomic_json(report,{"ok":False,"error":str(exc)})
+    finally:
+        api.quitApp()
+
+
+def main():
+    ensure_data()
+    if "--engine" in sys.argv:
+        return run_engine()
+    if "--bridge" in sys.argv:
+        return run_bridge()
+    smoke_report=None
+    if "--smoke-report" in sys.argv:
+        if not os.environ.get("PROXYGATE_DATA_DIR"):
+            raise ValueError("Smoke tests require isolated user data")
+        smoke_report=Path(sys.argv[sys.argv.index("--smoke-report")+1]).resolve()
+        if not smoke_report.is_relative_to(DATA_DIR.resolve()):
+            raise ValueError("Smoke report must remain inside isolated data")
+    global _window, _tray
+    try:
+        gui_lock = FileLock(DATA_DIR / "gui.lock")
+    except OSError:
+        atomic_json(DATA_DIR / "show.request", {"at": time.time()})
+        return 0
+    import webview
+    api = Api()
+    _window = webview.create_window("ProxyGate", str(RESOURCE_DIR / "web/index.html"), js_api=api,
+                                    width=1080, height=780, min_size=(780, 600), background_color="#f6f7f9",
+                                    hidden="--background" in sys.argv)
+    tray_ready = threading.Event()
+
+    def closing():
+        if not _quitting and tray_ready.is_set():
+            _window.hide()
+            return False
+        return True
+    _window.events.closing += closing
+
+    def background():
+        def watch_reopen():
+            while True:
+                marker = DATA_DIR / "show.request"
+                if marker.exists():
+                    marker.unlink(missing_ok=True)
+                    show_window()
+                time.sleep(.4)
+        threading.Thread(target=watch_reopen, daemon=True).start()
+        spawn_engine()
+        if smoke_report:
+            threading.Thread(target=collect_native_smoke,args=(api,smoke_report),daemon=True).start()
+        if IS_MAC:
+            import AppKit
+            from Foundation import NSObject
+            from PyObjCTools import AppHelper
+            class TrayHandler(NSObject):
+                def show_(self, sender):
+                    show_window()
+                def quit_(self, sender):
+                    api.quitApp()
+            def create_tray():
+                global _tray
+                from webview.platforms.cocoa import BrowserView
+                class UnifiedAppDelegate(BrowserView.AppDelegate):
+                    def applicationShouldHandleReopen_hasVisibleWindows_(self, application, visible):
+                        show_window()
+                        return True
+
+                    def applicationShouldTerminate_(self, application):
+                        threading.Timer(.15, lambda: os._exit(0)).start()
+                        return True
+
+                delegate = UnifiedAppDelegate.alloc().init()
+                AppKit.NSApplication.sharedApplication().setDelegate_(delegate)
+                handler = TrayHandler.alloc().init()
+                item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(AppKit.NSVariableStatusItemLength)
+                item.button().setTitle_("⇄")
+                item.button().setToolTip_("ProxyGate · 代理管理")
+                menu = AppKit.NSMenu.alloc().initWithTitle_("ProxyGate")
+                for title, action in [("打开代理管理", "show:"), ("退出界面（代理继续运行）", "quit:")]:
+                    entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+                    entry.setTarget_(handler); menu.addItem_(entry)
+                item.setMenu_(menu)
+                _tray = (item, handler, delegate)
+                tray_ready.set()
+            AppHelper.callAfter(create_tray)
+        else:
+            import pystray
+            from PIL import Image
+            _tray = pystray.Icon("ProxyGate", Image.open(RESOURCE_DIR / "assets/AppIcon.ico"), "ProxyGate",
+                                 menu=pystray.Menu(pystray.MenuItem("打开代理管理", show_window, default=True),
+                                                   pystray.MenuItem("退出界面（代理继续运行）", lambda *args: api.quitApp())))
+            tray_ready.set()
+            _tray.run()
+    webview.start(background, debug=False)
+    if IS_WIN and _tray:
+        _tray.stop()
+    gui_lock.close()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        ensure_data()
+        with LOG.open("a", encoding="utf-8") as log:
+            log.write("启动失败：%s\n" % exc)
+        raise

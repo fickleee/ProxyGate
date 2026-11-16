@@ -1,0 +1,152 @@
+import copy
+import json
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from proxygate_core import Gateway, atomic_json, validate_config
+
+
+def free_port():
+    s = socket.socket(); s.bind(('127.0.0.1', 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+class GatewayTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.cfg = {'listen_port': free_port(), 'auto_discover': False, 'shadow_port': None,
+                    'backends': [{'name': 'A', 'port': free_port(), 'enabled': True}]}
+        atomic_json(self.root/'config.json', self.cfg)
+        self.gate = Gateway(self.root/'config.json', self.root/'state.json', self.root/'log')
+
+    def tearDown(self):
+        self.gate.stop()
+        self.temp.cleanup()
+
+    def test_bridge_restart_reloads_only_its_service(self):
+        import runtime
+        from unittest.mock import patch
+        with patch.object(runtime,'IS_MAC',True), patch.object(runtime.subprocess,'run') as run:
+            runtime.restart_bridge_service()
+            calls=[call.args[0] for call in run.call_args_list]
+            self.assertEqual(calls[0][1],'bootout')
+            self.assertTrue(calls[0][-1].endswith('/com.zihan.chatgpt-proxybridge'))
+            self.assertEqual(calls[1][1],'bootstrap')
+            self.assertTrue(calls[1][-1].endswith('com.zihan.chatgpt-proxybridge.plist'))
+
+    def test_embedded_bridge_location_uses_own_bundle(self):
+        import runtime
+        from unittest.mock import patch
+        app=self.root/'Example.app'
+        helper=app/'Contents/Helpers/ProxyBridge.app'
+        helper.mkdir(parents=True)
+        executable=app/'Contents/MacOS/ProxyGate'
+        with patch.object(runtime,'IS_MAC',True), patch.object(runtime,'FROZEN',True), patch.object(runtime.sys,'executable',str(executable)):
+            self.assertEqual(runtime.bridge_app(),helper)
+
+    def test_windows_process_check_is_read_only(self):
+        import runtime
+        from unittest.mock import patch
+        with patch.object(runtime, 'IS_WIN', True), patch.object(runtime.subprocess, 'run') as run, patch.object(runtime.os, 'kill') as kill:
+            run.return_value.stdout = '\"ProxyGate.exe\",\"1234\",\"Console\",\"1\",\"10 K\"\n'
+            self.assertTrue(runtime.process_exists(1234))
+            kill.assert_not_called()
+
+    def test_unreachable_never_selected(self):
+        self.gate.check_backend = lambda p: (-1, False, 40, 'HTTP 403')
+        self.gate.refresh(True)
+        self.assertIsNone(self.gate.picked)
+
+    def test_disabled_survives_reload_and_discovery(self):
+        cfg=copy.deepcopy(self.cfg); cfg['auto_discover']=True; cfg['backends'][0]['enabled']=False
+        self.gate.save_config(cfg)
+        self.gate.discover_ports=lambda:[cfg['backends'][0]['port']]
+        self.gate.check_backend=lambda p:(500,True,20,'可达')
+        self.gate.refresh(True)
+        self.assertFalse(self.gate.load_config()['backends'][0]['enabled'])
+        self.assertIsNone(self.gate.picked)
+
+    def test_manual_unreachable_falls_back(self):
+        cfg=copy.deepcopy(self.cfg); cfg['preferred_port']=cfg['backends'][0]['port']
+        cfg['backends'].append({'name':'B','port':free_port(),'enabled':True})
+        self.gate.save_config(cfg)
+        self.gate.check_backend=lambda p:(-1,False,20,'拒绝') if p==cfg['preferred_port'] else (500,True,20,'可达')
+        self.gate.refresh(True)
+        self.assertEqual(self.gate.picked[1],'B')
+        self.assertEqual(self.gate.cfg['preferred_port'],cfg['preferred_port'])
+
+    def test_port_and_preferences_persist(self):
+        cfg=self.gate.load_config();cfg['listen_port']=free_port();cfg['preferred_port']=cfg['backends'][0]['port']
+        self.gate.save_config(cfg)
+        other=Gateway(self.root/'config.json',self.root/'other.json',self.root/'other.log')
+        self.assertEqual(other.load_config()['listen_port'],cfg['listen_port'])
+        self.assertEqual(other.cfg['preferred_port'],cfg['preferred_port'])
+
+    def test_invalid_config_rejected_without_overwrite(self):
+        old=(self.root/'config.json').read_bytes()
+        cfg=copy.deepcopy(self.cfg); cfg['backends'][0]['port']=70000
+        with self.assertRaises(ValueError):self.gate.save_config(cfg)
+        self.assertEqual((self.root/'config.json').read_bytes(),old)
+
+    def test_discovery_never_probes_gateway_itself(self):
+        self.gate.save_config({**self.cfg,'auto_discover':True})
+        self.gate.discover_ports=lambda:[self.cfg['listen_port']]
+        checked=[]
+        def probe(p): checked.append(p);return (500,True,30,'可达')
+        self.gate.check_backend=probe;self.gate.refresh(True)
+        self.assertNotIn(self.cfg['listen_port'],checked)
+
+    def test_stop_restart_and_busy_port(self):
+        self.gate.check_backend=lambda p:(-1000,False,None,'离线')
+        self.assertTrue(self.gate.start()[0]);self.gate.stop()
+        self.assertTrue(self.gate.start()[0])
+        other=Gateway(self.root/'config.json',self.root/'other.json',self.root/'other.log')
+        self.assertFalse(other.start()[0])
+        other.stop()
+
+    def test_fallback_before_payload_only(self):
+        first=free_port();srv=socket.socket();srv.bind(('127.0.0.1',0));srv.listen();second=srv.getsockname()[1]
+        payload=[]
+        def accept():
+            conn,_=srv.accept();payload.append(conn.recv(128));conn.sendall(b'ACK');conn.close();srv.close()
+        thread=threading.Thread(target=accept,daemon=True);thread.start()
+        cfg=copy.deepcopy(self.cfg);cfg['backends']=[{'name':'A','port':first,'enabled':True},{'name':'B','port':second,'enabled':True}]
+        self.gate.save_config(cfg);self.gate.check_backend=lambda p:(500,True,10,'可达')
+        self.gate.start()
+        with socket.create_connection(('127.0.0.1',self.cfg['listen_port']),2) as c:
+            c.settimeout(3);c.sendall(b'unique-request');self.assertEqual(c.recv(128),b'ACK')
+        thread.join(2);self.assertEqual(payload,[b'unique-request'])
+
+    def test_fake_connect_200_is_not_health(self):
+        srv=socket.socket();srv.bind(('127.0.0.1',0));srv.listen();port=srv.getsockname()[1]
+        def server():
+            conn,_=srv.accept();conn.recv(4096);conn.sendall(b'HTTP/1.1 200 Connection established\r\n\r\nnot-tls');conn.close();srv.close()
+        threading.Thread(target=server,daemon=True).start()
+        self.assertFalse(self.gate.check_backend(port)[1])
+
+    def test_request_not_replayed_after_upstream_accepts(self):
+        servers=[];ports=[];seen=[0,0]
+        for _ in range(2):
+            s=socket.socket();s.bind(('127.0.0.1',0));s.listen();s.settimeout(1);servers.append(s);ports.append(s.getsockname()[1])
+        def accept(i):
+            try:
+                c,_=servers[i].accept();seen[i]+=1;c.recv(128);c.close()
+            except socket.timeout:pass
+            finally:servers[i].close()
+        for i in range(2):threading.Thread(target=accept,args=(i,),daemon=True).start()
+        self.gate.save_config({**self.cfg,'backends':[{'name':n,'port':p,'enabled':True} for n,p in zip(['A','B'],ports)]})
+        self.gate.check_backend=lambda p:(500,True,10,'可达');self.gate.start()
+        with socket.create_connection(('127.0.0.1',self.cfg['listen_port']),2) as c:
+            c.settimeout(2);c.sendall(b'no-replay');c.recv(1)
+        time.sleep(1.1);self.assertEqual(seen,[1,0])
+
+
+if __name__=='__main__':unittest.main(verbosity=2)

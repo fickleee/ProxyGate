@@ -1,0 +1,32 @@
+# ProxyGate
+
+把已经打开的 Clash、宝可梦、飞鸟等本地代理统一到一个固定入口，自动检测并选择可用出口，也支持手动优先和失效回退。
+
+## 下载与使用
+
+在本仓库的 **Releases** 页面下载对应平台的文件：
+
+- **macOS**：解压后打开 `ProxyGate.app`。包内已包含原签名的 ProxyBridge 接入组件，无需另外安装或打开它。
+- **Windows**：直接打开 `ProxyGate-Windows.exe`，无需安装 Python。系统需要 Microsoft Edge WebView2 Runtime。
+
+先照常打开你的代理软件，再打开 ProxyGate。名称只是标签；手工添加时填写软件的 **HTTP／混合代理端口**。自动发现会检测正在监听的本地端口。关闭窗口后留在托盘，退出界面不停止后台网关。
+
+## 能力与边界
+
+支持软件列表管理、自动与手动选择、停用状态保存、配置导入导出、开机运行和运行诊断。选择主要依据 OpenAI HTTPS 探测的可达性与耗时，不代表对所有网站的测速结果。切换只用于新连接，不重放已经发送的请求。
+
+Mac 包保留官方组件的原签名；主程序为本机构建，未做 Apple 公证。当前已验证的是既有配置迁移与本机运行，首次扩展授权仍由 macOS 控制。[平台说明](docs/platforms.md)列出了验证范围。
+
+## 源码与构建
+
+`proxygate_core.py` 是共享网关，`runtime.py` 管理用户数据和后台进程，`proxygate_app.py` 提供原生窗口与平台适配；界面在 `web/`，构建和安装工具在 `scripts/`，回归在 `tests/`。
+
+```sh
+python -m pip install -r requirements-windows.txt  # Windows
+python -m unittest discover -s tests -v
+python scripts/build.py
+```
+
+Mac 使用 `requirements-macos.txt`。构建脚本可复用已安装 App 中的原签名组件；新环境可先运行 `python scripts/fetch_proxybridge.py`，再把打印出的路径设置为 `PROXYBRIDGE_APP` 后构建。详细步骤见[开发说明](docs/development.md)。
+
+本仓库不包含个人代理规则、账号、令牌、订阅、日志或业务配置。第三方组件的许可证与来源保留在 `third_party/` 和 `assets/trust-source.json`。
