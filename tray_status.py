@@ -21,6 +21,9 @@ def tray_presentation(status):
         result = status.get("results", {}).get("%s:%s" % (status.get("picked_name"), status["picked"]))
         if result is None:
             color, message = "amber", "正在检测 OpenAI 连接"
+        elif (status.get("confirmation") or {}).get("port") == status["picked"]:
+            pending = status["confirmation"]
+            color, message = "amber", "OpenAI 探测待复核 · %s/%s" % (pending["attempt"], pending["limit"])
         elif not result.get("reachable"):
             color, message = "red", "OpenAI 不可达"
         elif result.get("http_status") == 401 or 200 <= (result.get("http_status") or 0) < 300:

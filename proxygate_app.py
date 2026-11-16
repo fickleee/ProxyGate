@@ -316,19 +316,49 @@ def collect_native_smoke(api, report):
         assert api.command("start")["ok"]
         wait_tray("green")
         response_code = DATA_DIR / "smoke-http-status"
+        # Observe a real failed probe while keeping the previously verified route.
+        response_code.write_text("403", encoding="ascii")
+        refresh_result = []
+        worker = threading.Thread(target=lambda: refresh_result.append(api.command("refresh")))
+        worker.start()
+        wait_tray("amber")
+        assert "待复核" in _tray_state["title"], _tray_state
+        pending = read_status()
+        assert pending["picked"] and pending["confirmation"], pending
+        assert not pending["results"]["Smoke proxy:%d" % pending["picked"]]["reachable"]
+        _window.evaluate_js("render(%s)" % json.dumps(api.getStatus(), ensure_ascii=False))
+        assert _window.evaluate_js("document.getElementById('live').textContent.includes('探测复核中')")
+        import http.client
+        connection = http.client.HTTPConnection("127.0.0.1", pending["listen_port"], timeout=3)
+        try:
+            connection.request("GET", "http://proxygate.smoke/pending")
+            assert connection.getresponse().read() == b"proxygate-smoke-ok"
+        finally:
+            connection.close()
+        response_code.write_text("401", encoding="ascii")
+        worker.join(20)
+        assert not worker.is_alive() and refresh_result[0]["ok"], refresh_result
+        wait_tray("green")
+        assert not any("暂无可用代理" in line for line in read_status()["logs"]), read_status()["logs"]
         for code, color in [(403, "red"), (429, "amber"), (503, "amber"), (401, "green")]:
             response_code.write_text(str(code), encoding="ascii")
             assert api.command("refresh")["ok"]
             wait_tray(color, code if color == "amber" else None)
             if color == "amber":
                 assert str(code) in _tray_state["title"], _tray_state
-        show_window()
         result={"ok":True,"title":"ProxyGate","no_visible_version":True,
                 "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True,
-                "tray_transitions":transitions,"tray_updates_while_window_hidden":True}
+                "tray_transitions":transitions,"tray_updates_while_window_hidden":True,
+                "transient_failure_retains_route":True,"pending_status_is_amber":True,
+                "pending_route_forwards_requests":True,
+                "confirmed_failure_is_red":True,"failure_and_recovery_logged":True}
+        logs = read_status()["logs"]
+        assert any("连续 3 次失败" in line and "403" in line for line in logs), logs
+        assert any("探测恢复" in line for line in logs), logs
         try:
             # Full-desktop screenshots are restricted to ephemeral GitHub runners.
             if os.environ.get("GITHUB_ACTIONS") == "true":
+                show_window()
                 from PIL import ImageGrab
                 ImageGrab.grab().save(report.with_suffix('.png'))
         except Exception as exc:

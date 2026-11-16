@@ -86,8 +86,8 @@ def main():
             assert runtime.request('refresh')['ok']
             report=data/'gui-smoke.json'
             with (args.output/'gui.log').open('wb') as log:
-                gui=subprocess.Popen([str(exe),'--smoke-report',str(report)],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
-            ui=wait_for(lambda:json.loads(report.read_text()) if report.exists() else None,75)
+                gui=subprocess.Popen([str(exe),'--background','--smoke-report',str(report)],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+            ui=wait_for(lambda:json.loads(report.read_text()) if report.exists() else None,100)
             if not ui.get('ok'):raise AssertionError(ui)
             gui.wait(timeout=20)
             screenshot=data/'gui-smoke.png'

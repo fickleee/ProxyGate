@@ -1,22 +1,50 @@
 """Shared loopback HTTP proxy gateway. No system proxy or GUI side effects."""
 import copy
+import errno
 import json
 import os
 import re
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import NamedTuple
 
-VERSION = "2.1.2"
+VERSION = "2.1.3"
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
 IDLE_TIMEOUT = 600
 TARGET_HOST = "api.openai.com"
 TARGET_PATH = "/v1/models"
+CONFIRM_ATTEMPTS = 3
+CONFIRM_DELAY = 2
+FLYINGBIRD_BUNDLE_IDS = {"com.fbapp.clients.apex", "com.fbclient.app"}
+
+
+class ProbeResult(NamedTuple):
+    score: float
+    reachable: bool
+    latency_ms: float | None
+    note: str
+    http_status: int | None
+    failure_kind: str = ""
+    stage: str = ""
+    detail: str = ""
+
+
+def flyingbird_running():
+    """Match macOS application identity, never names in arbitrary command arguments."""
+    if sys.platform != "darwin":
+        return False
+    import AppKit
+    import objc
+    with objc.autorelease_pool():
+        return any(app.bundleIdentifier() in FLYINGBIRD_BUNDLE_IDS and not app.isTerminated()
+                   for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications())
 
 
 def atomic_json(path, data):
@@ -81,6 +109,11 @@ class Gateway:
         self.cfg = {}
         self.results = {}
         self.picked = None
+        self.confirmation = None
+        self._failure_counts = {}
+        self._last_probe_state = {}
+        self._last_probe_failure = {}
+        self._shadow_issue = ""
         self.checked_at = 0.0
         self.running = False
         self.error = ""
@@ -123,6 +156,10 @@ class Gateway:
                 raise ValueError("请先停止网关，再修改监听端口")
             atomic_json(self.config_path, cfg)
             self.cfg = cfg
+            if self.picked:
+                entry = next((b for b in cfg["backends"] if b["port"] == self.picked[0]), None)
+                if (entry and not entry["enabled"]) or (entry is None and not cfg["auto_discover"]):
+                    self.picked, self.confirmation = None, None
             self.checked_at = 0
         return cfg
 
@@ -146,12 +183,16 @@ class Gateway:
         sock = None
         start = time.monotonic()
         deadline = start + CONNECT_TIMEOUT
+        stage = "连接本地代理"
         try:
             sock = socket.create_connection(("127.0.0.1", port), CONNECT_TIMEOUT)
+            stage = "代理 CONNECT 握手"
             sock.sendall(("CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n" % (TARGET_HOST, TARGET_HOST)).encode())
             status = self.read_line(sock, deadline).split()
             if len(status) < 2 or not status[0].startswith(b"HTTP/") or status[1] != b"200":
-                return (-1000, False, None, "不支持 HTTP 代理", None)
+                code = int(status[1]) if len(status) > 1 and status[1].isdigit() else None
+                return ProbeResult(-1000, False, None, "代理 CONNECT 握手失败", None,
+                                   "proxy_connect", stage, "HTTP %d" % code if code else "无有效 HTTP 响应")
             total = 0
             while True:
                 line = self.read_line(sock, deadline)
@@ -161,25 +202,38 @@ class Gateway:
                 if line in (b"\r\n", b"\n"):
                     break
             sock.settimeout(max(.01, deadline - time.monotonic()))
+            stage = "TLS 握手"
             sock = self.tls.wrap_socket(sock, server_hostname=TARGET_HOST)
             sock.settimeout(max(.01, deadline - time.monotonic()))
             sock.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % (TARGET_PATH, TARGET_HOST)).encode())
+            stage = "OpenAI 响应"
             status = self.read_line(sock, deadline).split()
             if len(status) < 2 or not status[0].startswith(b"HTTP/") or not status[1].isdigit():
                 raise ValueError("无有效 HTTP 响应")
             code = int(status[1])
             latency = (time.monotonic() - start) * 1000
             if 200 <= code < 300 or code == 401:
-                return (100000 - latency, True, latency, "可达", code)
+                return ProbeResult(100000 - latency, True, latency, "可达", code)
             if code == 429 or 500 <= code < 600:
-                return (10000 - latency, True, latency, "目标服务暂时受限 · %d" % code, code)
-            return (-1, False, latency, "探测被拒 · HTTP %d" % code, code)
-        except ssl.SSLError:
-            return (-1000, False, None, "TLS 校验失败", None)
+                return ProbeResult(10000 - latency, True, latency, "目标服务暂时受限 · %d" % code, code)
+            return ProbeResult(-1, False, latency, "OpenAI 探测被拒 · HTTP %d" % code, code, "http", stage)
+        except ssl.SSLCertVerificationError as exc:
+            return ProbeResult(-1000, False, None, "TLS 证书校验失败", None, "certificate", stage,
+                               "证书错误 %s" % exc.verify_code)
+        except ssl.SSLError as exc:
+            return ProbeResult(-1000, False, None, "TLS 握手失败", None, "tls", stage,
+                               str(getattr(exc, "reason", None) or "TLS_ERROR")[:100])
         except (TimeoutError, socket.timeout):
-            return (-1000, False, None, "探测超时", None)
-        except Exception:
-            return (-1000, False, None, "离线或无法转发", None)
+            return ProbeResult(-1000, False, None, stage + "超时", None, "timeout", stage,
+                               "总探测时限 %d 秒" % CONNECT_TIMEOUT)
+        except OSError as exc:
+            reasons = {errno.ECONNREFUSED: "连接被拒绝", errno.ECONNRESET: "连接被重置",
+                       errno.EHOSTUNREACH: "目标主机不可达", errno.ENETUNREACH: "网络不可达"}
+            detail = (reasons.get(exc.errno, "连接异常") + " · errno=%s" % exc.errno
+                      if exc.errno is not None else str(exc)[:100])
+            return ProbeResult(-1000, False, None, stage + "失败", None, "connection", stage, detail)
+        except (ValueError, ConnectionError) as exc:
+            return ProbeResult(-1000, False, None, stage + "失败", None, "protocol", stage, str(exc)[:100])
         finally:
             if sock:
                 sock.close()
@@ -205,6 +259,27 @@ class Gateway:
         self._discovered_at = time.monotonic()
         return self._discovered
 
+    def _record_probe(self, candidate, result, attempt=None):
+        port, name = candidate
+        previous = self._last_probe_state.get(port)
+        failure = (result.failure_kind, result.stage, result.note, result.detail)
+        changed = self._last_probe_failure.get(port) != failure
+        self._last_probe_failure[port] = failure
+        self._last_probe_state[port] = result.reachable
+        count = 0 if result.reachable else self._failure_counts.get(port, 0) + 1
+        self._failure_counts[port] = count
+        tracked = any(b["port"] == port for b in self.cfg["backends"]) or previous is True or candidate == self.picked
+        if result.reachable and previous is False and tracked:
+            self.log("%s · %d 探测恢复 · HTTP %s" % (name, port, result.http_status))
+        elif not result.reachable and tracked and (previous is not False or changed or attempt):
+            reason = result.note + (" · " + result.detail if result.detail else "")
+            suffix = " · 失败 %d/%d，保留原出口复核" % (attempt, CONFIRM_ATTEMPTS) if attempt and attempt < CONFIRM_ATTEMPTS else ""
+            if attempt == CONFIRM_ATTEMPTS:
+                suffix = " · 连续 %d 次失败，确认不可用" % CONFIRM_ATTEMPTS
+            if result.failure_kind == "certificate":
+                suffix = " · 证书校验失败，立即停止使用此出口"
+            self.log("%s · %d：%s%s" % (name, port, reason, suffix))
+
     def refresh(self, force=False):
         now = time.monotonic()
         cfg = self.load_config()
@@ -212,7 +287,10 @@ class Gateway:
             return self.picked
         if not self._probe_lock.acquire(False):
             return self.picked
+        stop = self._stop
         try:
+            old = self.picked
+            old_result = self.results.get("%s:%d" % (old[1], old[0])) if old else None
             known = {b["port"] for b in cfg["backends"]}
             candidates = [(b["port"], b["name"]) for b in cfg["backends"] if b["enabled"]]
             if cfg["auto_discover"]:
@@ -226,7 +304,7 @@ class Gateway:
                 work = {pool.submit(self.check_backend, p): (p, n) for p, n in candidates}
                 for future in as_completed(work):
                     p, n = work[future]
-                    results["%s:%d" % (n, p)] = future.result()
+                    results["%s:%d" % (n, p)] = ProbeResult(*future.result())
             good = [(p, n) for p, n in candidates if results["%s:%d" % (n, p)][1]]
             score = lambda b: results["%s:%d" % (b[1], b[0])][0]
             best = max(good, key=score) if good else None
@@ -234,14 +312,43 @@ class Gateway:
             if preferred:
                 best = preferred
             elif not cfg["preferred_port"] and self.picked in good and best:
-                old = self.picked
                 # Retain healthy connections' preferred route unless there is a meaningful improvement.
                 if score(best) - score(old) < max(100, (100000 - score(old)) * .25):
                     best = old
+            failed_old = results.get("%s:%d" % (old[1], old[0])) if old else None
+            confirm = bool(best is None and old in candidates and old_result and old_result[1] and
+                           failed_old and failed_old.failure_kind != "certificate")
+            for candidate in candidates:
+                self._record_probe(candidate, results["%s:%d" % (candidate[1], candidate[0])],
+                                   1 if confirm and candidate == old else None)
+            if confirm:
+                for attempt in range(1, CONFIRM_ATTEMPTS):
+                    with self._lock:
+                        if self.cfg != cfg or stop is not self._stop or stop.is_set():
+                            return self.picked
+                        self.results, self._candidates = results.copy(), candidates
+                        self.confirmation = {"port": old[0], "attempt": attempt, "limit": CONFIRM_ATTEMPTS}
+                        self.checked_at = time.monotonic()
+                    self.write_state()
+                    if stop.wait(CONFIRM_DELAY):
+                        return self.picked
+                    if self.cfg != cfg or stop is not self._stop or stop.is_set():
+                        return self.picked
+                    retry = ProbeResult(*self.check_backend(old[0]))
+                    results["%s:%d" % (old[1], old[0])] = retry
+                    self._record_probe(old, retry, attempt + 1 if not retry.reachable else None)
+                    if retry.reachable:
+                        best = old
+                        break
+                    if retry.failure_kind == "certificate":
+                        break
             with self._lock:
+                if self.cfg != cfg or stop is not self._stop or stop.is_set():
+                    return self.picked
                 if self.picked != best:
                     self.log("当前出口 → " + ("%s · %d" % (best[1], best[0]) if best else "暂无可用代理"))
                 self.picked, self.results, self._candidates = best, results, candidates
+                self.confirmation = None
                 self.checked_at = time.monotonic()
                 if self.running:
                     self.error = ""
@@ -253,11 +360,11 @@ class Gateway:
     def _handle(self, client):
         # Only switch before sending any application bytes. Never replay a request.
         try:
-            self.refresh()
             with self._lock:
                 good = [(p, n) for p, n in self._candidates if self.results.get("%s:%d" % (n, p), (0, False))[1]]
                 picked = self.picked
-            choices = ([picked] if picked in good else []) + [b for b in good if b != picked]
+                pending = self.confirmation and picked and self.confirmation["port"] == picked[0]
+            choices = ([picked] if picked in good or pending else []) + [b for b in good if b != picked]
             upstream = None
             for p, _ in choices:
                 try:
@@ -320,24 +427,32 @@ class Gateway:
         port = self.cfg.get("shadow_port")
         if not self.running or not port:
             return
-        # Release the compatibility port as soon as the real FlyingBird client starts.
         try:
-            proc = subprocess.run(["/usr/bin/pgrep", "-f", "ApexCore|FlyingBird|飞鸟"], capture_output=True, timeout=3)
-            real_client = proc.returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            real_client = False
+            real_client = flyingbird_running()
+        except Exception:
+            if self._shadow_issue != "identity":
+                self.log("无法核对飞鸟应用身份，保留兼容入口当前状态")
+            self._shadow_issue = "identity"
+            return
+        if self._shadow_issue == "identity":
+            self._shadow_issue = ""
         if real_client and self._shadow:
             self._shadow.close()
             self._shadow = None
             self.checked_at = 0
-            self.log("已把兼容端口让给飞鸟")
+            self.log("检测到飞鸟应用运行，已释放兼容端口 %d" % port)
         elif not real_client and self._shadow is None:
             try:
                 self._shadow = self._listen(port)
+                self._shadow_issue = ""
                 self.checked_at = 0
                 threading.Thread(target=self._accept, args=(self._shadow, self._stop), daemon=True).start()
-            except OSError:
-                pass
+            except OSError as exc:
+                issue = "listen:%s" % exc.errno
+                if self._shadow_issue != issue:
+                    reason = "已被其他程序占用" if exc.errno in (errno.EADDRINUSE, 10048) else "监听失败 · errno=%s" % exc.errno
+                    self.log("兼容端口 %d %s，未启用兼容入口" % (port, reason))
+                self._shadow_issue = issue
 
     def _health(self, stop):
         while not stop.wait(2):
@@ -374,6 +489,7 @@ class Gateway:
         with self._life_lock:
             self.running = False
             self._stop.set()
+            self.confirmation = None
             for srv in (self._server, self._shadow):
                 if srv:
                     srv.close()
@@ -388,7 +504,7 @@ class Gateway:
             rows = copy.deepcopy(cfg.get("backends", []))
             known = {b["port"] for b in rows}
             for p, n in self._candidates:
-                if p not in known and self.results.get("%s:%d" % (n, p), (0, False))[1]:
+                if p not in known and (self.results.get("%s:%d" % (n, p), (0, False))[1] or self.picked == (p, n)):
                     rows.append({"name": n, "port": p, "enabled": True, "discovered": True})
             return {"version": VERSION, "instance": getattr(self, "instance", None), "pid": os.getpid(), "updated_at": time.time(),
                     "probe_age_seconds": round(time.monotonic() - self.checked_at, 1) if self.checked_at else None,
@@ -398,9 +514,13 @@ class Gateway:
                     "picked": self.picked[0] if self.picked else None,
                     "picked_name": self.picked[1] if self.picked else None,
                     "preferred_port": cfg.get("preferred_port"), "auto_discover": cfg.get("auto_discover", True),
+                    "confirmation": copy.deepcopy(self.confirmation),
                     "backends": rows, "error": self.error, "logs": self.logs[-40:],
                     "results": {k: {"reachable": v[1], "latency_ms": round(v[2]) if v[2] is not None else None,
-                                     "note": v[3], "http_status": v[4]} for k, v in self.results.items()}}
+                                     "note": v[3], "http_status": v[4],
+                                     "failure_kind": v[5], "stage": v[6], "detail": v[7],
+                                     "consecutive_failures": self._failure_counts.get(int(k.rsplit(":", 1)[1]), 0)}
+                                for k, v in self.results.items()}}
 
     def write_state(self):
         st = self.status()
