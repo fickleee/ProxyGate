@@ -122,6 +122,36 @@ class GatewayTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.gate.save_config(cfg)
         self.assertEqual((self.root/'config.json').read_bytes(),old)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows file sharing semantics')
+    def test_atomic_json_survives_temporary_windows_reader(self):
+        import win32con
+        import win32file
+        path = self.root/'shared.json'
+        atomic_json(path, {'value': 'before'})
+        reader = win32file.CreateFile(str(path), win32con.GENERIC_READ,
+                                     win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
+                                     None, win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None)
+        release = threading.Timer(.08, reader.Close)
+        release.start()
+        try:
+            atomic_json(path, {'value': 'after'})
+        finally:
+            release.join()
+        self.assertEqual(json.loads(path.read_text()), {'value': 'after'})
+        self.assertFalse(list(self.root.glob('shared.json.*.tmp')))
+
+    def test_atomic_json_preserves_data_on_unrelated_permission_denial(self):
+        from unittest.mock import patch
+        path = self.root/'denied.json'
+        atomic_json(path, {'value': 'before'})
+        with patch('proxygate_core.os.replace', side_effect=PermissionError('permanent denial')), \
+             patch('proxygate_core.time.sleep') as pause:
+            with self.assertRaises(PermissionError):
+                atomic_json(path, {'value': 'after'})
+            pause.assert_not_called()
+        self.assertEqual(json.loads(path.read_text()), {'value': 'before'})
+        self.assertFalse(list(self.root.glob('denied.json.*.tmp')))
+
     def test_discovery_never_probes_gateway_itself(self):
         self.gate.save_config({**self.cfg,'auto_discover':True})
         self.gate.discover_ports=lambda:[self.cfg['listen_port']]
