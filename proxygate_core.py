@@ -305,7 +305,8 @@ class Gateway:
     @staticmethod
     def _listen(port):
         srv = socket.socket()
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+        srv.setsockopt(socket.SOL_SOCKET, option, 1)
         try:
             srv.bind(("127.0.0.1", port))
             srv.listen(128)

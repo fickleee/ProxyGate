@@ -255,6 +255,8 @@ def spawn_engine():
                 subprocess.Popen(launch_command() + ["--engine"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     else:
         options = {"creationflags": 0x08000008} if IS_WIN else {"start_new_session": True}
+        if IS_WIN and FROZEN:
+            options["env"] = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
         with LOG.open("ab") as log:
             subprocess.Popen(launch_command() + ["--engine"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
     deadline = time.monotonic() + 10
