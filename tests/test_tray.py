@@ -130,3 +130,14 @@ class TrayTests(unittest.TestCase):
         self.assertIsNotNone(first.getbbox())
         self.assertNotEqual(first.tobytes(), second.tobytes())
         self.assertNotEqual(first.tobytes(), latency_icon(127, "amber").tobytes())
+
+    @unittest.skipUnless(sys.platform == "win32", "Native Windows font rendering")
+    def test_windows_three_digit_readout_fills_height_without_outline(self):
+        from tray_windows import latency_icon
+        image = latency_icon(405, "green")
+        ink = image.convert("L").point(lambda value: 255 if value > 230 else 0)
+        left, top, right, bottom = ink.getbbox()
+        self.assertGreaterEqual(bottom-top, 44)
+        self.assertLessEqual(right-left, 56)
+        self.assertEqual(image.getpixel((0, 0))[3], 0)  # transparent rounded corner
+        self.assertEqual(image.getpixel((3, 32))[3], 255)  # solid contrast behind the digits
