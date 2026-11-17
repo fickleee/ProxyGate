@@ -461,6 +461,10 @@ def main():
                     show_window()
                 def quit_(self, sender):
                     api.quitApp()
+
+                def observeValueForKeyPath_ofObject_change_context_(self, key, obj, change, context):
+                    if str(key) == "effectiveAppearance":
+                        AppHelper.callAfter(self.redraw_status)
             def create_tray():
                 global _tray
                 from webview.platforms.cocoa import BrowserView
@@ -476,32 +480,24 @@ def main():
                 delegate = UnifiedAppDelegate.alloc().init()
                 AppKit.NSApplication.sharedApplication().setDelegate_(delegate)
                 handler = TrayHandler.alloc().init()
-                item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(AppKit.NSVariableStatusItemLength)
-                images = {}
-                for color in ("green", "red", "amber", "gray"):
-                    image = AppKit.NSImage.alloc().initWithContentsOfFile_(str(RESOURCE_DIR / ("assets/tray-%s.png" % color)))
-                    image.setSize_((18, 18))
-                    image.setTemplate_(False)
-                    image.setName_("ProxyGate-" + color)
-                    images[color] = image
+                from tray_mac import CompactStatusIcon, STATUS_SIZE
+                item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(STATUS_SIZE[0])
+                renderer = CompactStatusIcon(RESOURCE_DIR)
+                latest = [None]
                 def apply_status(color, title, latency):
                     global _tray_state
                     button = item.button()
-                    button.setImage_(images[color])
-                    button.setImagePosition_(AppKit.NSImageLeft)
-                    button.setTitle_(" %d ms" % latency if latency is not None else "")
-                    button.setFont_(AppKit.NSFont.monospacedDigitSystemFontOfSize_weight_(12, AppKit.NSFontWeightRegular))
+                    latest[0] = (color, title, latency)
+                    metadata = renderer.apply(button, color, latency)
                     button.setToolTip_(title)
                     _tray_state = {"color": color, "title": str(button.toolTip()),
-                                   "latency_ms": latency, "latency_text": str(button.title()).strip(),
-                                   "image_position": int(button.imagePosition()),
-                                   "layout_width": float(button.cell().cellSize().width),
+                                   "latency_ms": latency, "item_width": float(item.length()),
                                    "main_thread": bool(NSThread.isMainThread()),
-                                   "native_image": str(button.image().name()),
-                                   "icon_matches_asset": button.image() == images[color],
-                                   "template": bool(button.image().isTemplate())}
+                                   **metadata}
                 status = read_status()
                 apply_status(*tray_presentation(status), selected_latency(status))
+                handler.redraw_status = lambda: apply_status(*latest[0])
+                item.button().addObserver_forKeyPath_options_context_(handler, "effectiveAppearance", 0, None)
                 menu = AppKit.NSMenu.alloc().initWithTitle_("ProxyGate")
                 for title, action in [("打开代理管理", "show:"), ("退出界面（代理继续运行）", "quit:")]:
                     entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
