@@ -319,14 +319,20 @@ def collect_native_smoke(api, report):
                 current = selected_latency(read_status())
                 state = _tray_state
                 if current is not None and current >= minimum and state and state.get("latency_ms") == current:
-                    expected = "%d ms" % current if IS_MAC else compact_latency(current)
+                    expected = compact_latency(current)
                     assert state["latency_text"] == expected, state
                     assert "HTTPS %d ms" % current in state["title"], state
                     if IS_WIN:
                         assert state["native_icon_handle_present"] and not state["icon_matches_asset"], state
                     else:
-                        assert state["image_position"] == 2 and state["layout_width"] > 30 and state["main_thread"], state
-                    latency_samples.append({"latency_ms": current, "native_text": state["latency_text"]})
+                        assert state["vertical_layout"] and state["image_position"] == 1, state
+                        assert state["layout_width"] <= 32 and state["main_thread"], state
+                        assert state["image_height"] == 22 and state["pixel_height"] >= 44, state
+                        assert state["font_size"] >= 9.5 and not state["button_title"], state
+                    sample = {"latency_ms": current, "native_text": state["latency_text"]}
+                    if IS_MAC:
+                        sample.update({key: state[key] for key in ("vertical_layout", "layout_width", "font_size", "image_height", "pixel_height")})
+                    latency_samples.append(sample)
                     return
                 time.sleep(.1)
             raise TimeoutError("Native tray latency did not update")
