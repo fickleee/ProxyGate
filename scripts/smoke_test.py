@@ -48,6 +48,7 @@ def main():
         subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=api.openai.com','-addext','subjectAltName=DNS:api.openai.com'],capture_output=True,check=True)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
         response_code=data/'smoke-http-status';response_code.write_text('401',encoding='ascii')
+        response_delay=data/'smoke-delay-ms';response_delay.write_text('0',encoding='ascii')
         counts={'tls_probes':0,'forwarded_requests':0}
         class ProxyHandler(socketserver.BaseRequestHandler):
             def handle(self):
@@ -61,6 +62,7 @@ def main():
                     with context.wrap_socket(sock,server_side=True) as secured:
                         secured.recv(4096);counts['tls_probes']+=1
                         code=int(response_code.read_text(encoding='ascii'))
+                        time.sleep(int(response_delay.read_text(encoding='ascii')) / 1000)
                         secured.sendall(('HTTP/1.1 %d Smoke response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'%code).encode())
                 else:
                     counts['forwarded_requests']+=1;body=b'proxygate-smoke-ok'

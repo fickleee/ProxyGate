@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from tray_status import tray_presentation
+from tray_status import tray_presentation, selected_latency, compact_latency
 from proxygate_core import VERSION, atomic_json, validate_config, valid_port
 from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
@@ -266,9 +266,10 @@ def watch_tray(update):
     previous = None
     while not _quitting:
         try:
-            state = tray_presentation(read_status())
+            status = read_status()
+            state = (*tray_presentation(status), selected_latency(status))
         except (OSError, ValueError, subprocess.SubprocessError):
-            state = tray_presentation(None)
+            state = (*tray_presentation(None), None)
         if state != previous:
             update(*state)
             previous = state
@@ -301,7 +302,7 @@ def collect_native_smoke(api, report):
             while time.monotonic() < deadline:
                 state = _tray_state
                 if state and state["color"] == color and (http_status is None or str(http_status) in state["title"]):
-                    assert state["icon_matches_asset"], state
+                    assert state.get("icon_matches_expected", state["icon_matches_asset"]), state
                     assert not state.get("template", False), state
                     if IS_MAC:
                         assert state["native_image"] == "ProxyGate-" + color, state
@@ -311,8 +312,35 @@ def collect_native_smoke(api, report):
             raise TimeoutError("Native tray did not become " + color)
         wait_tray("green")
         _window.hide()
+        latency_samples = []
+        def wait_latency(minimum=0):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                current = selected_latency(read_status())
+                state = _tray_state
+                if current is not None and current >= minimum and state and state.get("latency_ms") == current:
+                    expected = "%d ms" % current if IS_MAC else compact_latency(current)
+                    assert state["latency_text"] == expected, state
+                    assert "HTTPS %d ms" % current in state["title"], state
+                    if IS_WIN:
+                        assert state["native_icon_handle_present"] and not state["icon_matches_asset"], state
+                    else:
+                        assert state["image_position"] == 2 and state["layout_width"] > 30 and state["main_thread"], state
+                    latency_samples.append({"latency_ms": current, "native_text": state["latency_text"]})
+                    return
+                time.sleep(.1)
+            raise TimeoutError("Native tray latency did not update")
+        wait_latency()
+        response_delay = DATA_DIR / "smoke-delay-ms"
+        response_delay.write_text("1200", encoding="ascii")
+        assert api.command("refresh")["ok"]
+        wait_latency(1100)
+        assert latency_samples[0]["latency_ms"] != latency_samples[1]["latency_ms"], latency_samples
+        response_delay.write_text("0", encoding="ascii")
+        assert api.command("refresh")["ok"]
         assert api.command("stop")["ok"]
         wait_tray("gray")
+        assert _tray_state["latency_ms"] is None and not _tray_state["latency_text"], _tray_state
         assert api.command("start")["ok"]
         wait_tray("green")
         response_code = DATA_DIR / "smoke-http-status"
@@ -323,6 +351,7 @@ def collect_native_smoke(api, report):
         worker.start()
         wait_tray("amber")
         assert "待复核" in _tray_state["title"], _tray_state
+        assert _tray_state["latency_ms"] is None and not _tray_state["latency_text"], _tray_state
         pending = read_status()
         assert pending["picked"] and pending["confirmation"], pending
         assert not pending["results"]["Smoke proxy:%d" % pending["picked"]]["reachable"]
@@ -351,6 +380,8 @@ def collect_native_smoke(api, report):
                 "tray_transitions":transitions,"tray_updates_while_window_hidden":True,
                 "transient_failure_retains_route":True,"pending_status_is_amber":True,
                 "pending_route_forwards_requests":True,
+                "latency_updates_while_hidden":True,"latency_samples":latency_samples,
+                "stopped_or_pending_latency_cleared":True,
                 "confirmed_failure_is_red":True,"failure_and_recovery_logged":True}
         logs = read_status()["logs"]
         assert any("连续 3 次失败" in line and "403" in line for line in logs), logs
@@ -417,7 +448,7 @@ def main():
             threading.Thread(target=collect_native_smoke,args=(api,smoke_report),daemon=True).start()
         if IS_MAC:
             import AppKit
-            from Foundation import NSObject
+            from Foundation import NSObject, NSThread
             from PyObjCTools import AppHelper
             class TrayHandler(NSObject):
                 def show_(self, sender):
@@ -447,16 +478,24 @@ def main():
                     image.setTemplate_(False)
                     image.setName_("ProxyGate-" + color)
                     images[color] = image
-                def apply_status(color, title):
+                def apply_status(color, title, latency):
                     global _tray_state
                     button = item.button()
                     button.setImage_(images[color])
+                    button.setImagePosition_(AppKit.NSImageLeft)
+                    button.setTitle_(" %d ms" % latency if latency is not None else "")
+                    button.setFont_(AppKit.NSFont.monospacedDigitSystemFontOfSize_weight_(12, AppKit.NSFontWeightRegular))
                     button.setToolTip_(title)
                     _tray_state = {"color": color, "title": str(button.toolTip()),
+                                   "latency_ms": latency, "latency_text": str(button.title()).strip(),
+                                   "image_position": int(button.imagePosition()),
+                                   "layout_width": float(button.cell().cellSize().width),
+                                   "main_thread": bool(NSThread.isMainThread()),
                                    "native_image": str(button.image().name()),
                                    "icon_matches_asset": button.image() == images[color],
                                    "template": bool(button.image().isTemplate())}
-                apply_status(*tray_presentation(read_status()))
+                status = read_status()
+                apply_status(*tray_presentation(status), selected_latency(status))
                 menu = AppKit.NSMenu.alloc().initWithTitle_("ProxyGate")
                 for title, action in [("打开代理管理", "show:"), ("退出界面（代理继续运行）", "quit:")]:
                     entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
@@ -464,11 +503,12 @@ def main():
                 item.setMenu_(menu)
                 _tray = (item, handler, delegate)
                 tray_ready.set()
-                threading.Thread(target=watch_tray, args=(lambda color, title: AppHelper.callAfter(apply_status, color, title),), daemon=True).start()
+                threading.Thread(target=watch_tray, args=(lambda color, title, latency: AppHelper.callAfter(apply_status, color, title, latency),), daemon=True).start()
             AppHelper.callAfter(create_tray)
         else:
             import pystray
             from PIL import Image
+            from tray_windows import latency_icon
             images = {color: Image.open(RESOURCE_DIR / ("assets/tray-%s.png" % color)).convert("RGBA")
                       for color in ("green", "red", "amber", "gray")}
             _tray = pystray.Icon("ProxyGate", images["gray"], "ProxyGate · 正在读取状态",
@@ -477,11 +517,15 @@ def main():
             def ready(icon):
                 icon.visible = True
                 tray_ready.set()
-                def apply_status(color, title):
+                def apply_status(color, title, latency):
                     global _tray_state
-                    icon.icon = images[color]
+                    image = latency_icon(latency, color) if latency is not None else images[color]
+                    icon.icon = image
                     icon.title = title
                     _tray_state = {"color": color, "title": icon.title,
+                                   "latency_ms": latency, "latency_text": compact_latency(latency),
+                                   "native_icon_handle_present": bool(getattr(icon, "_icon_handle", None)),
+                                   "icon_matches_expected": icon.icon is image,
                                    "icon_matches_asset": icon.icon is images[color]}
                 watch_tray(apply_status)
             _tray.run(ready)

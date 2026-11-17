@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tray_status import tray_presentation
+from tray_status import tray_presentation, selected_latency, compact_latency
 
 
 class TrayTests(unittest.TestCase):
@@ -74,3 +74,59 @@ class TrayTests(unittest.TestCase):
                 subprocess.TimeoutExpired("tasklist", 4), self.status]), patch.object(app.time, "sleep", side_effect=pause):
             app.watch_tray(lambda *state: updates.append(state))
         self.assertEqual([state[0] for state in updates], ["gray", "green"])
+
+    def test_latency_uses_only_fresh_selected_exit(self):
+        self.status["results"]["宝可梦:6064"]["latency_ms"] = 235
+        self.status["results"]["Other:7890"] = {"reachable": True, "http_status": 401, "latency_ms": 12}
+        self.assertEqual(selected_latency(self.status), 235)
+        self.assertIn("HTTPS 235 ms", tray_presentation(self.status)[1])
+        for changes in ({"running": False}, {"probe_age_seconds": None}, {"probe_age_seconds": 31},
+                        {"picked": 8888}, {"error": "检查失败"}, {"confirmation": {"port": 6064, "attempt": 1, "limit": 3}}):
+            with self.subTest(changes=changes), patch.dict(self.status, changes):
+                self.assertIsNone(selected_latency(self.status))
+                self.assertNotIn("235 ms", tray_presentation(self.status)[1])
+
+    def test_restricted_response_retains_real_latency_but_failed_probe_does_not(self):
+        result = self.status["results"]["宝可梦:6064"]
+        for code in (429, 503):
+            result.update(http_status=code, latency_ms=1300)
+            self.assertEqual(selected_latency(self.status), 1300)
+            self.assertEqual(tray_presentation(self.status)[0], "amber")
+        result.update(http_status=403, reachable=False)
+        self.assertIsNone(selected_latency(self.status))
+
+    def test_latency_missing_invalid_or_unmeasured_is_not_displayed(self):
+        self.assertIsNone(selected_latency(self.status))
+        for value in (None, -1, "250", True, float("nan"), float("inf")):
+            self.status["results"]["宝可梦:6064"]["latency_ms"] = value
+            self.assertIsNone(selected_latency(self.status))
+
+    def test_latency_change_refreshes_native_state_even_when_health_color_is_same(self):
+        import copy
+        import proxygate_app as app
+        first = copy.deepcopy(self.status)
+        first["results"]["宝可梦:6064"]["latency_ms"] = 127
+        second = copy.deepcopy(first)
+        second["results"]["宝可梦:6064"]["latency_ms"] = 832
+        updates = []
+        def pause(_):
+            if len(updates) == 2:
+                app._quitting = True
+        with patch.object(app, "_quitting", False), patch.object(app, "read_status", side_effect=[first, second]), \
+             patch.object(app.time, "sleep", side_effect=pause):
+            app.watch_tray(lambda *state: updates.append(state))
+        self.assertEqual([state[0] for state in updates], ["green", "green"])
+        self.assertEqual([state[2] for state in updates], [127, 832])
+
+    def test_windows_compact_readout_keeps_seconds_explicit(self):
+        for value, expected in ((None, ""), (0, "0"), (48, "48"), (999, "999"), (1234, "1.2s")):
+            self.assertEqual(compact_latency(value), expected)
+
+    @unittest.skipUnless(sys.platform == "win32", "Native Windows font rendering")
+    def test_windows_numeric_icon_changes_pixels_when_latency_changes(self):
+        from tray_windows import latency_icon
+        first, second = latency_icon(127, "green"), latency_icon(832, "green")
+        self.assertEqual(first.size, (64, 64))
+        self.assertIsNotNone(first.getbbox())
+        self.assertNotEqual(first.tobytes(), second.tobytes())
+        self.assertNotEqual(first.tobytes(), latency_icon(127, "amber").tobytes())

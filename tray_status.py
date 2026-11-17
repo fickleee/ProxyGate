@@ -1,4 +1,30 @@
 """Present the selected exit's OpenAI probe, independently of the GUI window."""
+import math
+
+
+def selected_latency(status):
+    """Only expose a fresh completed probe for the currently selected exit."""
+    if not status or not status.get("running") or not status.get("picked") or status.get("error"):
+        return None
+    age = status.get("probe_age_seconds")
+    if age is None or age > max(30, status.get("probe_interval", 10) * 2 + 5):
+        return None
+    if (status.get("confirmation") or {}).get("port") == status["picked"]:
+        return None
+    result = status.get("results", {}).get("%s:%s" % (status.get("picked_name"), status["picked"])) or {}
+    code, latency = result.get("http_status"), result.get("latency_ms")
+    if not result.get("reachable") or not isinstance(code, int) or not (200 <= code < 300 or code in (401, 429) or 500 <= code < 600):
+        return None
+    if isinstance(latency, bool) or not isinstance(latency, (int, float)) or not math.isfinite(latency) or latency < 0:
+        return None
+    return round(latency)
+
+
+def compact_latency(latency):
+    """Fit a measured duration in one Windows notification-area icon."""
+    if latency is None:
+        return ""
+    return str(latency) if latency < 1000 else ("%.1fs" % (latency / 1000))
 
 
 def tray_presentation(status):
@@ -32,6 +58,8 @@ def tray_presentation(status):
             color, message = "amber", "OpenAI 暂时受限 · HTTP %s" % result["http_status"]
         else:
             color, message = "amber", "OpenAI 状态待确认"
-    title = "ProxyGate · " + message + route
+    latency = selected_latency(status)
+    measurement = " · HTTPS %d ms" % latency if latency is not None else ""
+    title = "ProxyGate · " + message + measurement + route
     # Windows' native tooltip is limited in UTF-16 units, including emoji names.
     return color, title.encode("utf-16-le")[:240].decode("utf-16-le", errors="ignore")
