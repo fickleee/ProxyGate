@@ -139,8 +139,10 @@ def process_exists(pid):
         # Windows os.kill(pid, 0) can terminate the target process; query only.
         import csv
         result = subprocess.run(["tasklist", "/FI", "PID eq %d" % int(pid), "/FO", "CSV", "/NH"],
-                                capture_output=True, text=True, timeout=4, creationflags=0x08000000)
-        return any(len(row) > 1 and row[1] == str(pid) for row in csv.reader(result.stdout.splitlines()))
+                                capture_output=True, timeout=4, creationflags=0x08000000)
+        # tasklist uses the Windows code page; only the ASCII PID column is needed.
+        rows = csv.reader(result.stdout.decode("ascii", errors="replace").splitlines())
+        return any(len(row) > 1 and row[1] == str(pid) for row in rows)
     try:
         os.kill(int(pid), 0)
         return True

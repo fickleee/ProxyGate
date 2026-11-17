@@ -56,9 +56,35 @@ class GatewayTests(unittest.TestCase):
         import runtime
         from unittest.mock import patch
         with patch.object(runtime, 'IS_WIN', True), patch.object(runtime.subprocess, 'run') as run, patch.object(runtime.os, 'kill') as kill:
-            run.return_value.stdout = '\"ProxyGate.exe\",\"1234\",\"Console\",\"1\",\"10 K\"\n'
+            run.return_value.stdout = b'\"ProxyGate.exe\",\"1234\",\"Console\",\"1\",\"10 K\"\n'
             self.assertTrue(runtime.process_exists(1234))
             kill.assert_not_called()
+
+    def test_windows_process_check_handles_localized_bytes(self):
+        import runtime
+        from unittest.mock import patch
+        samples = [
+            ('信息: 没有运行的任务匹配指定标准。\r\n'.encode('gbk'), False),
+            ('"中文程序.exe","1234","Console","1","10 K"\r\n'.encode('gbk'), True),
+            ('"中文程序.exe","1235","Console","1","10 K"\r\n'.encode('gbk'), False),
+        ]
+        with patch.object(runtime, 'IS_WIN', True), patch.object(runtime.subprocess, 'run') as run:
+            for output, expected in samples:
+                with self.subTest(output=output):
+                    run.return_value.stdout = output
+                    self.assertEqual(runtime.process_exists(1234), expected)
+                    self.assertNotIn('text', run.call_args.kwargs)
+
+    def test_stale_windows_control_pid_returns_no_status_with_localized_tasklist(self):
+        import runtime
+        from unittest.mock import patch
+        state, control = self.root / 'stale-state.json', self.root / 'stale-control.json'
+        state.write_text(json.dumps({'instance': 'stale', 'updated_at': time.time()}), encoding='utf-8')
+        control.write_text(json.dumps({'instance': 'stale', 'pid': 1234}), encoding='utf-8')
+        with patch.object(runtime, 'IS_WIN', True), patch.object(runtime, 'STATE', state), \
+             patch.object(runtime, 'CONTROL', control), patch.object(runtime.subprocess, 'run') as run:
+            run.return_value.stdout = '信息: 没有运行的任务匹配指定标准。'.encode('gbk')
+            self.assertIsNone(runtime.read_status())
 
     def test_frozen_windows_engine_has_independent_bundle(self):
         import runtime
