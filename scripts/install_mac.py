@@ -59,8 +59,66 @@ def bootstrap(label):
         if time.monotonic() >= deadline:
             raise RuntimeError('Previous service has not finished exiting: '+label)
         time.sleep(.2)
-    run(['launchctl', 'enable', DOMAIN+'/'+label], check=True)
     run(['launchctl', 'bootstrap', DOMAIN, str(AGENTS/(label+'.plist'))], check=True)
+
+
+def service_registered(label):
+    return run(['launchctl', 'print', DOMAIN+'/'+label], 5).returncode == 0
+
+
+def restart_registered(label):
+    run(['launchctl', 'kickstart', '-k', DOMAIN+'/'+label], check=True)
+
+
+def activate(label, reuse):
+    if reuse:
+        restart_registered(label)
+    else:
+        bootstrap(label)
+
+
+def write_agent_if_changed(path, entry):
+    if path.exists() and plistlib.loads(path.read_bytes()) == entry:
+        return False
+    path.write_bytes(plistlib.dumps(entry))
+    os.chmod(path, 0o600)
+    return True
+
+
+def same_bundle(first, second):
+    # CodeResources seals the resources and nested signed code; also compare the main executable.
+    paths = ['Contents/Info.plist', 'Contents/MacOS/ProxyGate', 'Contents/_CodeSignature/CodeResources']
+    try:
+        return all(sha(first/p) == sha(second/p) for p in paths)
+    except FileNotFoundError:
+        return False
+
+
+def wait_gateway(previous_instance, timeout=40):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        state = read_status()
+        if (state and state.get('version') == VERSION and state.get('running') and state.get('picked')
+                and state.get('instance') != previous_instance):
+            return True
+        time.sleep(.2)
+    raise RuntimeError('Updated gateway did not become ready')
+
+
+def desired_entries(original):
+    exe = str(APP/'Contents/MacOS/ProxyGate')
+    entries = {}
+    entries[LABELS[0]] = {**original.get(LABELS[0], {}), 'Label': LABELS[0],
+        'ProgramArguments': [exe, '--engine'], 'RunAtLoad': True,
+        'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 30, 'ExitTimeOut': 10,
+        'StandardOutPath': str(DATA_DIR/'engine.out.log'), 'StandardErrorPath': str(DATA_DIR/'engine.err.log')}
+    entries[LABELS[1]] = {**original.get(LABELS[1], {}), 'Label': LABELS[1],
+        'ProgramArguments': [exe, '--background'], 'RunAtLoad': True}
+    entries[LABELS[2]] = {**original.get(LABELS[2], {}), 'Label': LABELS[2],
+        'ProgramArguments': [exe, '--bridge'], 'RunAtLoad': True,
+        'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 60, 'ExitTimeOut': 10,
+        'StandardInPath': str(PROFILE), 'StandardOutPath': str(BRIDGELOG), 'StandardErrorPath': str(BRIDGELOG)}
+    return entries
 
 
 def bridge_ready(offset, timeout=40):
@@ -86,16 +144,36 @@ def main(source):
     run(['codesign', '--verify', '--deep', '--strict', str(source)], check=True)
     ensure_data()
     lock = FileLock(DATA_DIR/'install.lock')
+    original = {}
+    for label in LABELS:
+        path = AGENTS/(label+'.plist')
+        if path.exists():
+            original[label] = plistlib.loads(path.read_bytes())
+    entries = desired_entries(original)
+    registered = {label: service_registered(label) for label in LABELS}
+    reuse = {label: registered[label] and original.get(label) == entries[label] for label in LABELS}
+    if all(reuse.values()) and same_bundle(APP, source):
+        try:
+            run(['codesign', '--verify', '--deep', '--strict', str(APP)], check=True)
+            state = read_status()
+            print(json.dumps({'installed': True, 'version': VERSION, 'already_current': True,
+                              'services_restarted': False, 'agent_files_changed': [],
+                              'gateway_running': state.get('running') if state else None}))
+            return
+        finally:
+            lock.close()
+    disabled = run(['launchctl', 'print-disabled', DOMAIN], check=True).stdout
+    if any('"%s" => true' % label in disabled for label in LABELS):
+        lock.close()
+        raise RuntimeError('Background startup is disabled; existing settings were left unchanged')
+    previous = read_status()
+    previous_instance = previous.get('instance') if previous else None
     backup = DATA_DIR/'backups'/datetime.now().strftime('%Y%m%d-%H%M%S')
     retired = backup/'retired.noindex'
     retired.mkdir(parents=True, exist_ok=False)
     os.chmod(backup, 0o700)
-    original = {}
-    for label in LABELS:
-        p = AGENTS/(label+'.plist')
-        if p.exists():
-            original[label] = plistlib.loads(p.read_bytes())
-            shutil.copy2(p, backup/p.name)
+    for label in original:
+        shutil.copy2(AGENTS/(label+'.plist'), backup/(label+'.plist'))
     if CONFIG.exists():
         shutil.copy2(CONFIG, backup/'config.json')
     shutil.copy2(PROFILE, backup/'chatgpt-proxybridge.pbprofile')
@@ -104,7 +182,7 @@ def main(source):
         archive(APP, backup/'ProxyGate-before.zip')
     if EXTERNAL.exists():
         archive(EXTERNAL, backup/'ProxyBridge-before.zip')
-    stage = Path('/Applications/.ProxyGate-%s.installing.app' % backup.name)
+    stage = APP.with_name('.ProxyGate-%s.installing.app' % backup.name)
     run(['ditto', str(source), str(stage)], 60, True)
     run(['codesign', '--verify', '--deep', '--strict', str(stage)], check=True)
     changed = False
@@ -116,32 +194,24 @@ def main(source):
             raise RuntimeError('Existing integration requires port 7890')
         changed = True
         for label in reversed(LABELS):
-            run(['launchctl', 'bootout', DOMAIN+'/'+label])
-        deadline = time.monotonic()+12
-        while port_busy() and time.monotonic() < deadline:
-            time.sleep(.2)
-        if port_busy():
-            raise RuntimeError('Known gateway did not release its port')
+            if registered[label] and not reuse[label]:
+                run(['launchctl', 'bootout', DOMAIN+'/'+label], check=True)
+        if not reuse[LABELS[0]]:
+            deadline = time.monotonic()+12
+            while port_busy() and time.monotonic() < deadline:
+                time.sleep(.2)
+            if port_busy():
+                raise RuntimeError('Known gateway did not release its port')
         if APP.exists():
             APP.rename(retired/'ProxyGate.app')
         stage.rename(APP)
-        exe = str(APP/'Contents/MacOS/ProxyGate')
-        entries = {}
-        entries[LABELS[0]] = {**original.get(LABELS[0], {}), 'Label': LABELS[0],
-            'ProgramArguments': [exe, '--engine'], 'RunAtLoad': True,
-            'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 30, 'ExitTimeOut': 10,
-            'StandardOutPath': str(DATA_DIR/'engine.out.log'), 'StandardErrorPath': str(DATA_DIR/'engine.err.log')}
-        entries[LABELS[1]] = {**original.get(LABELS[1], {}), 'Label': LABELS[1],
-            'ProgramArguments': [exe, '--background'], 'RunAtLoad': True}
-        entries[LABELS[2]] = {**original.get(LABELS[2], {}), 'Label': LABELS[2],
-            'ProgramArguments': [exe, '--bridge'], 'RunAtLoad': True,
-            'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 60, 'ExitTimeOut': 10,
-            'StandardInPath': str(PROFILE), 'StandardOutPath': str(BRIDGELOG), 'StandardErrorPath': str(BRIDGELOG)}
-        for label, entry in entries.items():
-            p=AGENTS/(label+'.plist');p.write_bytes(plistlib.dumps(entry));os.chmod(p,0o600)
+        changed_agents = [label for label, entry in entries.items()
+                          if write_agent_if_changed(AGENTS/(label+'.plist'), entry)]
         offset=len(BRIDGELOG.read_text(errors='replace')) if BRIDGELOG.exists() else 0
-        for label in [LABELS[0], LABELS[2], LABELS[1]]:
-            bootstrap(label)
+        activate(LABELS[0], reuse[LABELS[0]])
+        wait_gateway(previous_instance)
+        activate(LABELS[2], reuse[LABELS[2]])
+        activate(LABELS[1], reuse[LABELS[1]])
         if not bridge_ready(offset):
             raise RuntimeError('Embedded controller did not complete activation')
         # Retire the external app only after the nested signed controller is active.
@@ -149,11 +219,11 @@ def main(source):
             run([LS, '-u', str(EXTERNAL)])
             EXTERNAL.rename(retired/'ProxyBridge.app')
             external_moved = True
-        offset=len(BRIDGELOG.read_text(errors='replace'))
-        run(['launchctl', 'bootout', DOMAIN+'/'+LABELS[2]], check=True)
-        bootstrap(LABELS[2])
-        if not bridge_ready(offset):
-            raise RuntimeError('Embedded controller depends on the retired external app')
+        if external_moved:
+            offset=len(BRIDGELOG.read_text(errors='replace'))
+            restart_registered(LABELS[2])
+            if not bridge_ready(offset):
+                raise RuntimeError('Embedded controller depends on the retired external app')
         checks=[]
         for name,url,expected in [('google','https://www.google.com/generate_204','204'),('openai','https://api.openai.com/v1/models','401')]:
             r=run(['curl','-sS','--proxy','http://127.0.0.1:7890','--noproxy','','--connect-timeout','5','--max-time','15','-o','/dev/null','-w','%{http_code}',url],20)
@@ -165,11 +235,15 @@ def main(source):
         run(['codesign','--verify','--deep','--strict',str(APP)],check=True)
         result={'installed':True,'version':VERSION,'single_application':str(APP),
                 'embedded_controller':str(HELPER),'external_app_removed':not EXTERNAL.exists(),
-                'profile_unchanged':True,'fresh_embedded_restart_passed':True,'backup':str(backup),'checks':checks}
+                'profile_unchanged':True,'fresh_embedded_restart_passed':True,'backup':str(backup),'checks':checks,
+                'already_current':False,'agent_files_changed':changed_agents,
+                'registrations_preserved':[label for label in LABELS if reuse[label]]}
         (DATA_DIR/'installation.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
     except Exception:
         if changed:
-            for label in reversed(LABELS):run(['launchctl','bootout',DOMAIN+'/'+label])
+            for label in reversed(LABELS):
+                if not reuse[label] and service_registered(label):
+                    run(['launchctl','bootout',DOMAIN+'/'+label])
             if external_moved and (retired/'ProxyBridge.app').exists():
                 (retired/'ProxyBridge.app').rename(EXTERNAL)
             if (retired/'ProxyGate.app').exists():
@@ -177,7 +251,14 @@ def main(source):
                 (retired/'ProxyGate.app').rename(APP)
             for label in LABELS:
                 saved=backup/(label+'.plist');dest=AGENTS/(label+'.plist')
-                if saved.exists():shutil.copy2(saved,dest);bootstrap(label)
+                if saved.exists():
+                    if not dest.exists() or dest.read_bytes() != saved.read_bytes():
+                        shutil.copy2(saved,dest)
+                elif label not in original:
+                    dest.unlink(missing_ok=True)
+            for label in [LABELS[0], LABELS[2], LABELS[1]]:
+                if registered[label]:
+                    activate(label, service_registered(label))
             run([LS,'-f',str(APP)])
             if EXTERNAL.exists():run([LS,'-f',str(EXTERNAL)])
         print('Activation failed; previous applications and services restored.',file=sys.stderr)
