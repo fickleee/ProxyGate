@@ -176,6 +176,53 @@ class Api:
         except Exception as exc:
             return {"ok": False, "msg": str(exc)}
 
+    def purgeTun(self):
+        try:
+            if not IS_MAC:
+                return {"ok": False, "msg": "仅支持 macOS 清理 TUN 路由"}
+            import shlex
+            purge_script = Path.home() / ".proxy-gate" / "purge_tun.sh"
+            if purge_script.exists():
+                shell_cmd = "/bin/bash " + shlex.quote(str(purge_script))
+            else:
+                shell_cmd = (
+                    'for pat in "party.mihomo.helper" "clash-verge-service"; do '
+                    'pkill -9 -f "$pat" 2>/dev/null || true; done; '
+                    'for net in 1 2/7 4/6 8/5 16/4 32/3 64/2 128.0/1 198.18.0.1; do '
+                    'route -n delete -net "$net" 198.18.0.1 2>/dev/null || true; done; '
+                    'dscacheutil -flushcache 2>/dev/null || true; '
+                    'killall -HUP mDNSResponder 2>/dev/null || true'
+                )
+            applescript = 'do shell script "%s" with administrator privileges' % (
+                shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
+            )
+            proc = subprocess.run(
+                ["osascript", "-e", applescript],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout or "").strip()
+                if "User canceled" in err or "-128" in err:
+                    return {"ok": True, "msg": "已取消清理"}
+                return {"ok": False, "msg": "清理失败：" + (err[:120] or "未获得管理员权限")}
+            guard_script = Path.home() / ".proxy-gate" / "sysproxy_guard.sh"
+            if guard_script.exists():
+                subprocess.run(["/bin/bash", str(guard_script)], capture_output=True, timeout=15)
+            routes = subprocess.run(
+                ["netstat", "-rn", "-f", "inet"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+            left = sum(1 for line in routes.splitlines() if "198.18" in line)
+            if left == 0:
+                return {"ok": True, "msg": "TUN 残余已清理干净，DNS 与系统代理已恢复"}
+            return {"ok": True, "msg": "已执行清理，仍剩 %d 条 198.18 路由（请先关掉 Clash TUN 开关或重启电脑）" % left}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
     def isAutostart(self):
         try:
             if IS_WIN:
