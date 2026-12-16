@@ -528,7 +528,7 @@ def main():
         smoke_report=Path(sys.argv[sys.argv.index("--smoke-report")+1]).resolve()
         if not smoke_report.is_relative_to(DATA_DIR.resolve()):
             raise ValueError("Smoke report must remain inside isolated data")
-    global _window, _tray, _quitting
+    global _window, _quitting
     try:
         gui_lock = FileLock(DATA_DIR / "gui.lock")
     except OSError:
@@ -632,7 +632,7 @@ def main():
             for color in ("green", "red", "amber", "gray"):
                 with Image.open(RESOURCE_DIR / ("assets/tray-%s.png" % color)) as asset:
                     images[color] = asset.convert("RGBA")
-            _tray = pystray.Icon("ProxyGate", images["gray"], "ProxyGate · 正在读取状态",
+            tray = pystray.Icon("ProxyGate", images["gray"], "ProxyGate · 正在读取状态",
                                  menu=pystray.Menu(pystray.MenuItem("打开代理管理", show_window, default=True),
                                                    pystray.MenuItem("退出界面（代理继续运行）", lambda *args: api.quitApp())))
             def ready(icon):
@@ -651,13 +651,13 @@ def main():
                 try:
                     watch_tray(apply_status)
                 finally:
+                    # Stop the same icon that owns this Win32 message loop,
+                    # including when the window closed before tray startup.
+                    icon.stop()
                     renderer.close()
-            _tray.run(ready)
+            tray.run(ready)
     webview.start(background, debug=False)
     _quitting = True
-    if IS_WIN and _tray:
-        _tray.stop()
-        _tray = None
     gui_lock.close()
     return 0
 
