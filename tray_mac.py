@@ -13,6 +13,8 @@ BACKING_SCALE = 2
 class CompactStatusIcon:
     def __init__(self, resource_dir):
         self.sources = {}
+        self.last_visual = None
+        self.metadata = None
         for color in ("green", "red", "amber", "gray"):
             path = Path(resource_dir) / ("assets/tray-%s.png" % color)
             image = AppKit.NSImage.alloc().initWithContentsOfFile_(str(path))
@@ -68,18 +70,26 @@ class CompactStatusIcon:
     def apply(self, button, color, latency):
         appearance = button.effectiveAppearance().bestMatchFromAppearancesWithNames_(
             [AppKit.NSAppearanceNameAqua, AppKit.NSAppearanceNameDarkAqua])
-        image, metadata = self.render(color, latency, appearance == AppKit.NSAppearanceNameDarkAqua)
+        dark = appearance == AppKit.NSAppearanceNameDarkAqua
+        visual = (color, compact_latency(latency), dark)
+        # Assigning an NSStatusBarButton image can notify effectiveAppearance again.
+        if self.last_visual == visual:
+            return self.metadata
+        image, metadata = self.render(color, latency, dark)
         previous = button.image()
         if previous is not None:
             previous.setName_(None)
         image.setName_("ProxyGate-" + color)
-        button.setTitle_("")
-        button.setImagePosition_(AppKit.NSImageOnly)
-        button.setImageScaling_(AppKit.NSImageScaleNone)
+        if self.last_visual is None:
+            button.setTitle_("")
+            button.setImagePosition_(AppKit.NSImageOnly)
+            button.setImageScaling_(AppKit.NSImageScaleNone)
         button.setImage_(image)
         metadata.update(button_title=str(button.title()), native_image=str(button.image().name()),
                         image_position=int(button.imagePosition()),
                         layout_width=float(button.cell().cellSize().width),
                         icon_matches_expected=button.image() == image,
                         icon_matches_asset=False, template=bool(button.image().isTemplate()))
+        self.last_visual = visual
+        self.metadata = metadata
         return metadata

@@ -37,10 +37,9 @@ class GatewayTests(unittest.TestCase):
         with patch.object(runtime,'IS_MAC',True), patch.object(runtime.os,'getuid',return_value=501,create=True), patch.object(runtime.subprocess,'run') as run:
             runtime.restart_bridge_service()
             calls=[call.args[0] for call in run.call_args_list]
-            self.assertEqual(calls[0][1],'bootout')
+            self.assertEqual(len(calls),1)
+            self.assertEqual(calls[0][1:3],['kickstart','-k'])
             self.assertTrue(calls[0][-1].endswith('/com.zihan.chatgpt-proxybridge'))
-            self.assertEqual(calls[1][1],'bootstrap')
-            self.assertTrue(calls[1][-1].endswith('com.zihan.chatgpt-proxybridge.plist'))
 
     def test_embedded_bridge_location_uses_own_bundle(self):
         import runtime
@@ -220,15 +219,29 @@ class GatewayTests(unittest.TestCase):
             s=socket.socket();s.bind(('127.0.0.1',0));s.listen();s.settimeout(1);servers.append(s);ports.append(s.getsockname()[1])
         def accept(i):
             try:
-                c,_=servers[i].accept();seen[i]+=1;c.recv(128);c.close()
-            except socket.timeout:pass
+                while True:
+                    c,_=servers[i].accept()
+                    with c:
+                        c.settimeout(1)
+                        payload=c.recv(128)
+                    # Local proxy managers may probe these listeners; only our application payload is a replay.
+                    if payload==b'no-replay':
+                        seen[i]+=1
+                        return
+            except OSError:pass
             finally:servers[i].close()
-        for i in range(2):threading.Thread(target=accept,args=(i,),daemon=True).start()
+        threads=[threading.Thread(target=accept,args=(i,),daemon=True) for i in range(2)]
+        for thread in threads:thread.start()
+        with socket.create_connection(('127.0.0.1',ports[1]),2) as probe:
+            probe.sendall(b'CONNECT api.openai.com:443 HTTP/1.1\r\n\r\n')
         self.gate.save_config({**self.cfg,'backends':[{'name':n,'port':p,'enabled':True} for n,p in zip(['A','B'],ports)]})
         self.gate.check_backend=lambda p:(500,True,10,'可达',401);self.gate.start()
         with socket.create_connection(('127.0.0.1',self.cfg['listen_port']),2) as c:
             c.settimeout(2);c.sendall(b'no-replay');c.recv(1)
-        time.sleep(1.1);self.assertEqual(seen,[1,0])
+        for thread in threads:
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(seen,[1,0])
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

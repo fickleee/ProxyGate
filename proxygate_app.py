@@ -359,6 +359,18 @@ def collect_native_smoke(api, report):
             raise TimeoutError("Native tray did not become " + color)
         wait_tray("green")
         _window.hide()
+        if IS_MAC:
+            wait_js("document.hidden && Boolean(macStatusReader())")
+            _window.run_js("window.hiddenStatusReads=0; const readNormally=readStatus; "
+                           "readStatus=()=>{window.hiddenStatusReads++;return readNormally()}")
+            time.sleep(3.5)
+            assert _window.evaluate_js("window.hiddenStatusReads") == 0
+            _window.run_js("readStatus=readNormally; const previousApiRead=window.pywebview.api.getStatus; "
+                           "window.pywebview.api.getStatus=()=>{throw Error('unexpected legacy status call')}; "
+                           "readStatus().then(s=>window.nativeStatusVerified=s.managed && s.running)")
+            wait_js("window.nativeStatusVerified === true")
+            _window.run_js("window.pywebview.api.getStatus=previousApiRead")
+
         latency_samples = []
         def wait_latency(minimum=0):
             deadline = time.monotonic() + 20
@@ -478,6 +490,9 @@ def main():
     _window = webview.create_window("ProxyGate", str(RESOURCE_DIR / "web/index.html"), js_api=api,
                                     width=1080, height=780, min_size=(780, 600), background_color="#f6f7f9",
                                     hidden="--background" in sys.argv)
+    if IS_MAC:
+        from mac_status import install_status_reader
+        _window.events.before_show += lambda: install_status_reader(_window, api.getStatus)
     tray_ready = threading.Event()
 
     def closing():
@@ -501,6 +516,7 @@ def main():
             threading.Thread(target=collect_native_smoke,args=(api,smoke_report),daemon=True).start()
         if IS_MAC:
             import AppKit
+            import objc
             from Foundation import NSObject, NSThread
             from PyObjCTools import AppHelper
             class TrayHandler(NSObject):
@@ -535,8 +551,10 @@ def main():
                     global _tray_state
                     button = item.button()
                     latest[0] = (color, title, latency)
-                    metadata = renderer.apply(button, color, latency)
-                    button.setToolTip_(title)
+                    with objc.autorelease_pool():
+                        metadata = renderer.apply(button, color, latency)
+                        if button.toolTip() != title:
+                            button.setToolTip_(title)
                     _tray_state = {"color": color, "title": str(button.toolTip()),
                                    "latency_ms": latency, "item_width": float(item.length()),
                                    "main_thread": bool(NSThread.isMainThread()),

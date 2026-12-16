@@ -43,9 +43,8 @@ def restart_bridge_service():
     if not IS_MAC:
         raise ValueError("此操作仅支持macOS")
     label = "gui/%d/com.zihan.chatgpt-proxybridge" % os.getuid()
-    plist = Path.home() / "Library/LaunchAgents/com.zihan.chatgpt-proxybridge.plist"
-    subprocess.run(["launchctl", "bootout", label], capture_output=True, text=True, timeout=15, check=True)
-    subprocess.run(["launchctl", "bootstrap", "gui/%d" % os.getuid(), str(plist)],
+    # Restart the registered service without removing and re-adding its background item.
+    subprocess.run(["launchctl", "kickstart", "-k", label],
                    capture_output=True, text=True, timeout=15, check=True)
 
 

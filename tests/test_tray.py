@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tray_status import tray_presentation, selected_latency, compact_latency
@@ -121,6 +121,28 @@ class TrayTests(unittest.TestCase):
     def test_windows_compact_readout_keeps_seconds_explicit(self):
         for value, expected in ((None, ""), (0, "0"), (48, "48"), (999, "999"), (1234, "1.2s")):
             self.assertEqual(compact_latency(value), expected)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native macOS menu bar")
+    def test_appearance_feedback_does_not_replace_an_identical_image(self):
+        import AppKit
+        from tray_mac import CompactStatusIcon
+
+        renderer = CompactStatusIcon(Path(__file__).resolve().parents[1])
+        button = MagicMock()
+        button.image.side_effect = lambda: button.setImage_.call_args.args[0] if button.setImage_.called else None
+        appearance = button.effectiveAppearance().bestMatchFromAppearancesWithNames_
+        appearance.return_value = AppKit.NSAppearanceNameAqua
+        with patch.object(renderer, "render", wraps=renderer.render) as render:
+            renderer.apply(button, "green", 1201)
+            for _ in range(20):
+                renderer.apply(button, "green", 1204)  # Both display 1.2s.
+            self.assertEqual(render.call_count, 1)
+            self.assertEqual(button.setImage_.call_count, 1)
+            appearance.return_value = AppKit.NSAppearanceNameDarkAqua
+            renderer.apply(button, "green", 1204)
+            renderer.apply(button, "red", None)
+            self.assertEqual(button.setImage_.call_count, 3)
+            self.assertEqual(button.setTitle_.call_count, 1)
 
     @unittest.skipUnless(sys.platform == "win32", "Native Windows font rendering")
     def test_windows_numeric_icon_changes_pixels_when_latency_changes(self):
