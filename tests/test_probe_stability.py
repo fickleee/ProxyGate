@@ -55,18 +55,68 @@ class ProbeStabilityTests(unittest.TestCase):
         self.assertFalse(any("暂无可用代理" in line for line in self.gate.logs))
         self.assertTrue(any("探测恢复" in line for line in self.gate.logs))
 
-    def test_three_failed_checks_clear_route_with_reasons(self):
+    def test_post_connect_failure_has_bounded_grace_and_fast_recovery(self):
         self.gate.check_backend.return_value = FAILED
+        self.refresh()
+        state = self.gate.status()
+        self.assertTrue(state["degraded"])
+        self.assertEqual(state["picked"], 6064)
+        self.assertEqual(tray_presentation(state)[0], "amber")
+        deadline = self.gate.grace_until
+        with patch.object(self.gate, "_pump"), patch("proxygate_core.socket.create_connection") as connect:
+            self.gate._handle(Mock())
+        connect.assert_called_once()
+        self.refresh()
+        self.assertEqual(self.gate.grace_until, deadline)
+        self.gate.check_backend.return_value = HEALTHY
+        self.gate.checked_at -= 3
+        self.gate.refresh()
+        self.assertFalse(self.gate.status()["degraded"])
+        self.assertEqual(tray_presentation(self.gate.status())[0], "green")
+
+    def test_tls_eof_grace_expires_without_extension(self):
+        self.gate.check_backend.return_value = FAILED._replace(stage="TLS 握手", failure_kind="tls")
+        self.refresh()
+        self.assertTrue(self.gate.grace_until)
+        self.gate.grace_until = 1
+        self.refresh()
+        self.assertIsNone(self.gate.picked)
+        self.assertFalse(self.gate.grace_until)
+
+    def test_certificate_failure_ends_grace(self):
+        self.gate.check_backend.return_value = FAILED
+        self.refresh()
+        self.gate.check_backend.return_value = FAILED._replace(failure_kind="certificate")
+        self.refresh()
+        self.assertIsNone(self.gate.picked)
+
+    def test_gateway_path_failure_is_not_backend_failure(self):
+        self.gate.cfg["shadow_port"] = 10809
+        self.gate._shadow = Mock()
+        self.gate.check_backend.side_effect = lambda port: FAILED if port == 10809 else HEALTHY
+        self.gate.check_paths()
+        status = self.gate.status()
+        self.assertEqual(status["picked"], 6064)
+        self.assertTrue(status["results"]["A:6064"]["reachable"])
+        self.assertTrue(status["paths"]["7890"]["reachable"])
+        self.assertFalse(status["paths"]["10809"]["reachable"])
+        self.assertEqual(tray_presentation(status)[0], "amber")
+        self.gate.check_backend.side_effect = None
+        self.gate.check_paths()
+        self.assertEqual(tray_presentation(self.gate.status())[0], "green")
+
+    def test_three_failed_checks_clear_route_with_reasons(self):
+        self.gate.check_backend.return_value = FAILED._replace(stage="连接本地代理", note="连接本地代理超时")
         self.refresh()
         self.assertEqual(self.gate.check_backend.call_count, 4)
         self.assertIsNone(self.gate.picked)
         self.assertIsNone(self.gate.confirmation)
         self.assertEqual(tray_presentation(self.gate.status())[0], "red")
         logs = "\n".join(self.gate.logs)
-        self.assertIn("OpenAI 响应超时", logs)
+        self.assertIn("连接本地代理超时", logs)
         self.assertIn("连续 3 次失败", logs)
         result = self.gate.status()["results"]["A:6064"]
-        self.assertEqual(result["stage"], "OpenAI 响应")
+        self.assertEqual(result["stage"], "连接本地代理")
         self.assertEqual(result["consecutive_failures"], 3)
 
     def test_healthy_alternative_switches_immediately_without_confirmation(self):
@@ -78,6 +128,28 @@ class ProbeStabilityTests(unittest.TestCase):
         self.assertEqual(self.gate.picked, (9435, "B"))
         self.assertIsNone(self.gate.confirmation)
         self.assertEqual(self.gate.check_backend.call_count, 3)
+
+    def test_backup_recovers_during_confirmation(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["backends"].append({"name": "B", "port": 9435, "enabled": True})
+        self.gate.save_config(cfg)
+        backup = iter([FAILED, HEALTHY])
+        self.gate.check_backend.side_effect = lambda p: FAILED if p == 6064 else next(backup)
+        self.refresh()
+        self.assertEqual(self.gate.picked, (9435, "B"))
+        self.assertIsNone(self.gate.confirmation)
+        self.assertFalse(any("暂无可用代理" in line for line in self.gate.logs))
+
+    def test_certificate_failure_excludes_backup_from_confirmation(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["backends"].append({"name": "B", "port": 9435, "enabled": True})
+        self.gate.save_config(cfg)
+        cert = FAILED._replace(failure_kind="certificate")
+        self.gate.check_backend.side_effect = lambda p: FAILED if p == 6064 else cert
+        self.refresh()
+        self.assertEqual(self.gate.picked, (6064, "A"))
+        self.assertTrue(self.gate.status()["degraded"])
+        self.assertEqual(sum(c.args == (9435,) for c in self.gate.check_backend.call_args_list), 1)
 
     def test_never_healthy_route_is_not_retained(self):
         self.gate.picked, self.gate.results = None, {}

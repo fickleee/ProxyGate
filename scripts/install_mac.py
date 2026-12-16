@@ -112,6 +112,9 @@ def desired_entries(original):
         'ProgramArguments': [exe, '--engine'], 'RunAtLoad': True,
         'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 30, 'ExitTimeOut': 10,
         'StandardOutPath': str(DATA_DIR/'engine.out.log'), 'StandardErrorPath': str(DATA_DIR/'engine.err.log')}
+    # Older installs gave the network listener background scheduling priority.
+    if entries[LABELS[0]].get('ProcessType') == 'Background':
+        del entries[LABELS[0]]['ProcessType']
     entries[LABELS[1]] = {**original.get(LABELS[1], {}), 'Label': LABELS[1],
         'ProgramArguments': [exe, '--background'], 'RunAtLoad': True}
     entries[LABELS[2]] = {**original.get(LABELS[2], {}), 'Label': LABELS[2],

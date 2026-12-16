@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from proxygate_core import Gateway, atomic_json, validate_config
+from proxygate_core import Gateway, ProbeResult, atomic_json, validate_config
 
 
 def free_port():
@@ -205,6 +205,94 @@ class GatewayTests(unittest.TestCase):
         with socket.create_connection(('127.0.0.1',self.cfg['listen_port']),2) as c:
             c.settimeout(3);c.sendall(b'unique-request');self.assertEqual(c.recv(128),b'ACK')
         thread.join(2);self.assertEqual(payload,[b'unique-request'])
+
+    def test_forwarding_metrics_are_bounded_and_exclude_payload(self):
+        from unittest.mock import patch
+        client, left = socket.socketpair()
+        right, server = socket.socketpair()
+        with client, left, right, server:
+            self.gate.picked = (1234, "A")
+            self.gate._candidates = [self.gate.picked]
+            self.gate.results = {"A:1234": ProbeResult(500, True, 20, "可达", 401)}
+            client.sendall(b"private")
+            client.shutdown(socket.SHUT_WR)
+            with patch("proxygate_core.socket.create_connection", return_value=right):
+                self.gate._handle(left)
+            self.assertEqual(server.recv(16), b"private")
+        stats = self.gate.forwarding
+        self.assertEqual(stats["active"], 0)
+        self.assertEqual(stats["peak_active"], 1)
+        flow = self.gate.recent_flows[-1]
+        self.assertIn("first_up_ms", flow)
+        self.assertEqual(flow["up_bytes"], 7)
+        self.assertNotIn("private", json.dumps(flow))
+        with patch("proxygate_core.socket.create_connection", side_effect=ConnectionRefusedError()):
+            for _ in range(35):
+                with socket.socket() as sock:
+                    self.gate._handle(sock)
+        self.assertEqual(stats["setup_failed"], 35)
+        self.assertEqual(len(self.gate.recent_flows), 32)
+
+    def test_distinguish_client_reset_from_backend_and_setup_errors(self):
+        from unittest.mock import Mock, patch
+        self.gate.picked = (1234, "A")
+        self.gate._candidates = [self.gate.picked]
+        self.gate.results = {"A:1234": ProbeResult(500, True, 20, "可达", 401)}
+
+        def reset(client, upstream, flow, start):
+            flow.update(stage=stage, down_bytes=128)
+            raise ConnectionResetError()
+
+        with patch("proxygate_core.socket.create_connection"), patch.object(self.gate, "_pump", reset):
+            for stage in ("读取客户端", "读取后端"):
+                self.gate._handle(Mock())
+        self.assertEqual(self.gate.forwarding["client_resets"], 1)
+        self.assertEqual(self.gate.forwarding["io_errors"], 1)
+        self.assertEqual(self.gate.forwarding["setup_failed"], 0)
+        self.assertEqual(self.gate.forwarding["active"], 0)
+
+    def test_full_duplex_with_backpressure(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            client, left = socket.socketpair()
+            right, server = socket.socketpair()
+            for sock in (client, left, right, server):
+                stack.enter_context(sock)
+                sock.settimeout(10)
+            right.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            payload = bytes(range(256)) * 4096
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pump = pool.submit(self.gate._pump, left, right)
+                upload = pool.submit(client.sendall, payload)
+                try:
+                    # A slow receiver must not stall downstream traffic.
+                    self.assertEqual(server.recv(1), payload[:1])
+                    server.sendall(b"!")
+                    self.assertEqual(client.recv(1), b"!")
+                    data = bytearray(payload[:1])
+                    while len(data) < len(payload):
+                        chunk = server.recv(16384)
+                        self.assertTrue(chunk)
+                        data.extend(chunk)
+                    self.assertEqual(data, payload)
+                    upload.result(timeout=5)
+                finally:
+                    client.shutdown(socket.SHUT_WR)
+                pump.result(timeout=5)
+
+    def test_accept_recovers_when_thread_start_fails(self):
+        from unittest.mock import Mock, patch
+        server, dropped, next_client = Mock(), Mock(), Mock()
+        server.accept.side_effect = [(dropped, None), (next_client, None)]
+        stop = threading.Event()
+        with patch("proxygate_core.threading.Thread") as worker:
+            worker.return_value.start.side_effect = [RuntimeError("thread limit"), None]
+            with patch.object(stop, "is_set", side_effect=[False, False, True]):
+                self.gate._accept(server, stop)
+            dropped.close.assert_called_once()
+            self.assertIs(worker.call_args.kwargs["args"][0], next_client)
 
     def test_fake_connect_200_is_not_health(self):
         srv=socket.socket();srv.bind(('127.0.0.1',0));srv.listen();port=srv.getsockname()[1]

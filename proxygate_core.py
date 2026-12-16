@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import re
+import selectors
 import socket
 import ssl
 import subprocess
@@ -14,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "2.1.10"
+VERSION = "2.1.11"
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
 IDLE_TIMEOUT = 600
@@ -22,6 +23,7 @@ TARGET_HOST = "api.openai.com"
 TARGET_PATH = "/v1/models"
 CONFIRM_ATTEMPTS = 3
 CONFIRM_DELAY = 2
+ROUTE_GRACE = 30
 FLYINGBIRD_BUNDLE_IDS = {"com.fbapp.clients.apex", "com.fbclient.app"}
 
 
@@ -118,6 +120,12 @@ class Gateway:
         self.results = {}
         self.picked = None
         self.confirmation = None
+        self.grace_until = 0.0
+        self.paths = {}
+        self._path_lock = threading.Lock()
+        self.forwarding = dict(accepted=0, pending=0, active=0, peak_active=0,
+                               setup_failed=0, client_resets=0, io_errors=0)
+        self.recent_flows = []
         self._failure_counts = {}
         self._last_probe_state = {}
         self._last_probe_failure = {}
@@ -168,6 +176,8 @@ class Gateway:
                 entry = next((b for b in cfg["backends"] if b["port"] == self.picked[0]), None)
                 if (entry and not entry["enabled"]) or (entry is None and not cfg["auto_discover"]):
                     self.picked, self.confirmation = None, None
+                    self.paths = {}
+                    self.grace_until = 0
             self.checked_at = 0
         return cfg
 
@@ -283,15 +293,42 @@ class Gateway:
             reason = result.note + (" · " + result.detail if result.detail else "")
             suffix = " · 失败 %d/%d，保留原出口复核" % (attempt, CONFIRM_ATTEMPTS) if attempt and attempt < CONFIRM_ATTEMPTS else ""
             if attempt == CONFIRM_ATTEMPTS:
-                suffix = " · 连续 %d 次失败，确认不可用" % CONFIRM_ATTEMPTS
+                suffix = " · 连续 %d 次失败" % CONFIRM_ATTEMPTS
             if result.failure_kind == "certificate":
                 suffix = " · 证书校验失败，立即停止使用此出口"
             self.log("%s · %d：%s%s" % (name, port, reason, suffix))
 
+    @staticmethod
+    def _choose(candidates, results, preferred_port, old):
+        good = [b for b in candidates if results["%s:%d" % (b[1], b[0])].reachable]
+        if not good:
+            return None
+        for candidate in good:
+            if candidate[0] == preferred_port:
+                return candidate
+
+        def score(b):
+            return results["%s:%d" % (b[1], b[0])].score
+
+        best = max(good, key=score)
+        if not preferred_port and old in good and score(best) - score(old) < max(100, (100000 - score(old)) * .25):
+            return old
+        return best
+
+    def _probe_batch(self, candidates):
+        results = {}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            work = {pool.submit(self.check_backend, p): (p, n) for p, n in candidates}
+            for future in as_completed(work):
+                p, n = work[future]
+                results["%s:%d" % (n, p)] = ProbeResult(*future.result())
+        return results
+
     def refresh(self, force=False):
         now = time.monotonic()
         cfg = self.load_config()
-        if now - self.checked_at < (1 if force else cfg["probe_interval"]):
+        interval = CONFIRM_DELAY if self.grace_until or not self.picked else cfg["probe_interval"]
+        if now - self.checked_at < (1 if force else interval):
             return self.picked
         if not self._probe_lock.acquire(False):
             return self.picked
@@ -307,28 +344,15 @@ class Gateway:
             if self._shadow:
                 excluded.add(cfg["shadow_port"])
             candidates = [(p, n) for p, n in candidates if p not in excluded]
-            results = {}
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                work = {pool.submit(self.check_backend, p): (p, n) for p, n in candidates}
-                for future in as_completed(work):
-                    p, n = work[future]
-                    results["%s:%d" % (n, p)] = ProbeResult(*future.result())
-            good = [(p, n) for p, n in candidates if results["%s:%d" % (n, p)][1]]
-            score = lambda b: results["%s:%d" % (b[1], b[0])][0]
-            best = max(good, key=score) if good else None
-            preferred = next((b for b in good if b[0] == cfg["preferred_port"]), None)
-            if preferred:
-                best = preferred
-            elif not cfg["preferred_port"] and self.picked in good and best:
-                # Retain healthy connections' preferred route unless there is a meaningful improvement.
-                if score(best) - score(old) < max(100, (100000 - score(old)) * .25):
-                    best = old
+            results = self._probe_batch(candidates)
+            best = self._choose(candidates, results, cfg["preferred_port"], old)
             failed_old = results.get("%s:%d" % (old[1], old[0])) if old else None
             confirm = bool(best is None and old in candidates and old_result and old_result[1] and
                            failed_old and failed_old.failure_kind != "certificate")
             for candidate in candidates:
                 self._record_probe(candidate, results["%s:%d" % (candidate[1], candidate[0])],
                                    1 if confirm and candidate == old else None)
+            grace = self.grace_until
             if confirm:
                 for attempt in range(1, CONFIRM_ATTEMPTS):
                     with self._lock:
@@ -342,17 +366,39 @@ class Gateway:
                         return self.picked
                     if self.cfg != cfg or stop is not self._stop or stop.is_set():
                         return self.picked
-                    retry = ProbeResult(*self.check_backend(old[0]))
-                    results["%s:%d" % (old[1], old[0])] = retry
-                    self._record_probe(old, retry, attempt + 1 if not retry.reachable else None)
-                    if retry.reachable:
-                        best = old
+                    # A backup may recover while the old route is being confirmed.
+                    # Do not repeat broad port discovery or retry certificate failures.
+                    retry = [(p, n) for p, n in candidates if (p, n) == old or
+                             (p in known and results["%s:%d" % (n, p)].failure_kind != "certificate")]
+                    results.update(self._probe_batch(retry))
+                    for candidate in retry:
+                        result = results["%s:%d" % (candidate[1], candidate[0])]
+                        self._record_probe(candidate, result, attempt + 1 if candidate == old else None)
+                    best = self._choose(retry, results, cfg["preferred_port"], old)
+                    if best:
                         break
-                    if retry.failure_kind == "certificate":
+                    if results["%s:%d" % (old[1], old[0])].failure_kind == "certificate":
                         break
             with self._lock:
                 if self.cfg != cfg or stop is not self._stop or stop.is_set():
                     return self.picked
+                # CONNECT succeeded but one target may be temporarily unavailable.
+                # Never extend the deadline on another failure.
+                if best is None and old in candidates and old[0] in known and (confirm or grace):
+                    last = results["%s:%d" % (old[1], old[0])]
+                    if (last.stage in ("TLS 握手", "OpenAI 响应") and
+                            last.failure_kind in ("tls", "timeout", "connection")):
+                        if not grace:
+                            grace = time.monotonic() + ROUTE_GRACE
+                        if time.monotonic() < grace:
+                            best = old
+                if best != old or best is None or results["%s:%d" % (best[1], best[0])].reachable:
+                    grace = 0
+                if grace and not self.grace_until:
+                    self.log("目标探测异常，暂留原出口 %d 秒并加快复查" % ROUTE_GRACE)
+                self.grace_until = grace
+                if self.picked != best or grace:
+                    self.paths = {}
                 if self.picked != best:
                     self.log("当前出口 → " + ("%s · %d" % (best[1], best[0]) if best else "暂无可用代理"))
                 self.picked, self.results, self._candidates = best, results, candidates
@@ -365,47 +411,150 @@ class Gateway:
             self._probe_lock.release()
         return self.picked
 
-    def _handle(self, client):
+    def check_paths(self):
+        """Exercise the real listeners without feeding their results into route selection."""
+        if not self._path_lock.acquire(False):
+            return
+        try:
+            with self._lock:
+                if not self.running or not self.picked or self.confirmation or self.grace_until:
+                    return
+                snapshot = (self._stop, self.picked, self._server, self._shadow)
+                ports = [self.cfg["listen_port"]]
+                if self._shadow:
+                    ports.append(self.cfg["shadow_port"])
+            results = self._probe_batch([(port, "入口") for port in ports])
+            with self._lock:
+                if (snapshot != (self._stop, self.picked, self._server, self._shadow)
+                        or self.confirmation or self.grace_until or not self.running):
+                    return
+                paths = {}
+                for port in ports:
+                    result = results["入口:%d" % port]
+                    key = str(port)
+                    paths[key] = dict(result._asdict(), checked_at=time.time())
+                    if self.paths.get(key, {}).get("reachable", True) != result.reachable:
+                        self.log("网关入口 %s · %s" % (key, "探测恢复" if result.reachable else result.note))
+                self.paths = paths
+        finally:
+            self._path_lock.release()
+
+    def _handle(self, client, accepted_at=None):
+        start = time.monotonic()
+        flow = {"stage": "选择出口", "accepted_at": time.time() - (start - accepted_at if accepted_at is not None else 0)}
+        connected = False
+        if accepted_at is not None:
+            flow["dispatch_ms"] = round((start - accepted_at) * 1000, 1)
+
+
         # Only switch before sending any application bytes. Never replay a request.
         try:
+            if accepted_at is not None:
+                flow["entry"] = client.getsockname()[1]
             with self._lock:
                 good = [(p, n) for p, n in self._candidates if self.results.get("%s:%d" % (n, p), (0, False))[1]]
                 picked = self.picked
-                pending = self.confirmation and picked and self.confirmation["port"] == picked[0]
+                pending = (self.confirmation and picked and self.confirmation["port"] == picked[0])
+                pending = pending or (picked and time.monotonic() < self.grace_until)
             choices = ([picked] if picked in good or pending else []) + [b for b in good if b != picked]
             upstream = None
             for p, _ in choices:
+                flow.update(stage="连接后端", backend=p)
                 try:
                     upstream = socket.create_connection(("127.0.0.1", p), FORWARD_TIMEOUT)
                     break
-                except OSError:
+                except OSError as exc:
+                    flow["connect_error"] = exc.errno
                     continue
-            if upstream is None:
-                client.close()
-                return
-            threading.Thread(target=self._pump, args=(client, upstream), daemon=True).start()
-            self._pump(upstream, client)
-        except Exception:
+            if upstream is not None:
+                try:
+                    connected = True
+                    with self._lock:
+                        if accepted_at is not None:
+                            self.forwarding["pending"] -= 1
+                        self.forwarding["active"] += 1
+                        self.forwarding["peak_active"] = max(self.forwarding["peak_active"], self.forwarding["active"])
+                    flow["connect_ms"] = round((time.monotonic() - start) * 1000, 1)
+                    self._pump(client, upstream, flow, start)
+                finally:
+                    upstream.close()
+        except OSError as exc:
+            flow.update(error=type(exc).__name__, errno=exc.errno)
+        finally:
             client.close()
+            flow["duration_ms"] = round((time.monotonic() - start) * 1000, 1)
+            with self._lock:
+                if connected:
+                    self.forwarding["active"] -= 1
+                elif accepted_at is not None:
+                    self.forwarding["pending"] -= 1
+                # A client can reset after consuming the HTTP status line. We
+                # cannot infer application success or failure from a socket close.
+                if not connected:
+                    self.forwarding["setup_failed"] += 1
+                elif flow.get("error") == "ConnectionResetError" and flow["stage"] in ("读取客户端", "写入客户端"):
+                    self.forwarding["client_resets"] += 1
+                elif "error" in flow:
+                    self.forwarding["io_errors"] += 1
+                self.recent_flows.append(flow)
+                del self.recent_flows[:-32]
 
     @staticmethod
-    def _pump(src, dst):
-        try:
-            src.settimeout(IDLE_TIMEOUT)
+    def _pump(client, upstream, flow=None, start=None):
+        if flow is None:
+            flow, start = {}, time.monotonic()
+        # One thread per tunnel. Backpressure in one direction must not block
+        # the other. Buffer at most one chunk per destination.
+        peer = {client: upstream, upstream: client}
+        pending = {}
+        # poll has no FD_SETSIZE ceiling on Unix. Windows select only
+        # sees the two sockets in this tunnel.
+        selector = getattr(selectors, "PollSelector", selectors.SelectSelector)
+        with selector() as ready:
+            for sock in peer:
+                sock.setblocking(False)
             while True:
-                chunk = src.recv(65536)
-                if not chunk:
-                    break
-                dst.sendall(chunk)
-        except OSError:
-            pass
-        finally:
-            for s in (src, dst):
-                try:
-                    s.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                s.close()
+                for sock, other in peer.items():
+                    events = 0 if other in pending else selectors.EVENT_READ
+                    if sock in pending:
+                        events |= selectors.EVENT_WRITE
+                    if sock in ready.get_map():
+                        if events:
+                            ready.modify(sock, events)
+                        else:
+                            ready.unregister(sock)
+                    elif events:
+                        ready.register(sock, events)
+                flow["stage"] = "等待收发"
+                events = ready.select(IDLE_TIMEOUT)
+                if not events:
+                    flow["stage"] = "空闲超时"
+                    return
+                for key, mask in events:
+                    sock = key.fileobj
+                    try:
+                        if mask & selectors.EVENT_WRITE:
+                            flow["stage"] = "写入后端" if sock is upstream else "写入客户端"
+                            sent = sock.send(pending[sock])
+                            if not sent:
+                                return
+                            field = "first_up_ms" if sock is upstream else "first_down_ms"
+                            size = "up_bytes" if sock is upstream else "down_bytes"
+                            flow[size] = flow.get(size, 0) + sent
+                            if field not in flow:
+                                flow[field] = round((time.monotonic() - start) * 1000, 1)
+                            pending[sock] = pending[sock][sent:]
+                            if not pending[sock]:
+                                del pending[sock]
+                        if mask & selectors.EVENT_READ:
+                            flow["stage"] = "读取后端" if sock is upstream else "读取客户端"
+                            chunk = sock.recv(65536)
+                            if not chunk:
+                                flow["stage"] = "后端关闭" if sock is upstream else "客户端关闭"
+                                return
+                            pending[peer[sock]] = memoryview(chunk)
+                    except BlockingIOError:
+                        continue
 
     def _accept(self, server, stop):
         while not stop.is_set():
@@ -413,9 +562,25 @@ class Gateway:
                 conn, _ = server.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            except OSError as exc:
+                if stop.is_set() or server.fileno() < 0:
+                    break
+                self.log("接收连接暂时失败：" + str(exc))
+                stop.wait(.5)
+                continue
+            accepted = time.monotonic()
+            with self._lock:
+                self.forwarding["accepted"] += 1
+                self.forwarding["pending"] += 1
+            try:
+                threading.Thread(target=self._handle, args=(conn, accepted), daemon=True).start()
+            except RuntimeError as exc:
+                conn.close()
+                with self._lock:
+                    self.forwarding["pending"] -= 1
+                    self.forwarding["setup_failed"] += 1
+                self.log("无法创建转发线程：" + str(exc))
+                stop.wait(.1)
 
     @staticmethod
     def _listen(port):
@@ -424,7 +589,7 @@ class Gateway:
         srv.setsockopt(socket.SOL_SOCKET, option, 1)
         try:
             srv.bind(("127.0.0.1", port))
-            srv.listen(128)
+            srv.listen(socket.SOMAXCONN)
             srv.settimeout(.5)
             return srv
         except Exception:
@@ -447,6 +612,7 @@ class Gateway:
         if real_client and self._shadow:
             self._shadow.close()
             self._shadow = None
+            self.paths.pop(str(port), None)
             self.checked_at = 0
             self.log("检测到飞鸟应用运行，已释放兼容端口 %d" % port)
         elif not real_client and self._shadow is None:
@@ -463,10 +629,14 @@ class Gateway:
                 self._shadow_issue = issue
 
     def _health(self, stop):
+        next_check = time.monotonic() + 60
         while not stop.wait(2):
             try:
                 self._shadow_update()
                 self.refresh()
+                if time.monotonic() >= next_check and not stop.is_set():
+                    self.check_paths()
+                    next_check = time.monotonic() + (10 if any(not r["reachable"] for r in self.paths.values()) else 60)
                 self.write_state()
             except Exception as exc:
                 self.error = str(exc)
@@ -495,9 +665,14 @@ class Gateway:
 
     def stop(self):
         with self._life_lock:
-            self.running = False
-            self._stop.set()
-            self.confirmation = None
+            with self._lock:
+                self.running = False
+                self._stop.set()
+                self.paths = {}
+                self.grace_until = 0
+                self.picked = None
+                self.checked_at = 0
+                self.confirmation = None
             for srv in (self._server, self._shadow):
                 if srv:
                     srv.close()
@@ -523,6 +698,10 @@ class Gateway:
                     "picked_name": self.picked[1] if self.picked else None,
                     "preferred_port": cfg.get("preferred_port"), "auto_discover": cfg.get("auto_discover", True),
                     "confirmation": copy.deepcopy(self.confirmation),
+                    "degraded": bool(self.grace_until),
+                    "paths": copy.deepcopy(self.paths),
+                    "forwarding": dict(self.forwarding, threads=threading.active_count(),
+                                       recent=list(self.recent_flows)),
                     "backends": rows, "error": self.error, "logs": self.logs[-40:],
                     "results": {k: {"reachable": v[1], "latency_ms": round(v[2]) if v[2] is not None else None,
                                      "note": v[3], "http_status": v[4],

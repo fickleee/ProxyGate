@@ -44,6 +44,17 @@ class MacRegistrationTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         bootstrap.assert_not_called()
 
+    def test_migrate_only_background_engine_scheduling(self):
+        engine, gui, bridge = self.install.LABELS
+        original = {key: {"ProcessType": "Background"} for key in (engine, gui, bridge)}
+        entries = self.install.desired_entries(original)
+        self.assertNotIn("ProcessType", entries[engine])
+        self.assertEqual(original[engine]["ProcessType"], "Background")
+        for key in (gui, bridge):
+            self.assertEqual(entries[key]["ProcessType"], "Background")
+        original[engine]["ProcessType"] = "Adaptive"
+        self.assertEqual(self.install.desired_entries(original)[engine]["ProcessType"], "Adaptive")
+
     def test_entries_preserve_custom_agent_fields(self):
         label = self.install.LABELS[0]
         entries = self.install.desired_entries({label: {"EnvironmentVariables": {"CUSTOM": "retained"}}})

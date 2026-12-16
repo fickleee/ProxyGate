@@ -211,7 +211,9 @@ def run_engine():
                         ok, msg = gate.stop(); result = {"ok": ok, "msg": msg}
                     elif action == "refresh":
                         gate.checked_at = 0
-                        gate.refresh(force=True); result = {"ok": True, "msg": "探测完成"}
+                        gate.refresh(force=True)
+                        gate.check_paths()
+                        result = {"ok": True, "msg": "探测完成"}
                     else:
                         raise ValueError("不支持的操作")
                     gate.write_state()

@@ -65,6 +65,7 @@ def main():
         response_code=data/'smoke-http-status';response_code.write_text('401',encoding='ascii')
         response_delay=data/'smoke-delay-ms';response_delay.write_text('0',encoding='ascii')
         counts={'tls_probes':0,'forwarded_requests':0}
+        close_after_connect = threading.Event()
         class ProxyHandler(socketserver.BaseRequestHandler):
             def handle(self):
                 sock=self.request;sock.settimeout(10);payload=b''
@@ -74,6 +75,9 @@ def main():
                     payload+=part
                 if payload.startswith(b'CONNECT '):
                     sock.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                    if close_after_connect.is_set():
+                        sock.recv(4096)
+                        return
                     with context.wrap_socket(sock,server_side=True) as secured:
                         secured.recv(4096);counts['tls_probes']+=1
                         code=int(response_code.read_text(encoding='ascii'))
@@ -101,6 +105,17 @@ def main():
             with opener.open('http://proxygate.smoke/ready',timeout=10) as response:
                 assert response.read()==b'proxygate-smoke-ok'
             assert runtime.request('refresh')['ok']
+            assert runtime.read_status()["paths"][str(port)]["http_status"] == 401
+            # A TLS EOF after CONNECT must not strand unrelated HTTP traffic.
+            close_after_connect.set()
+            assert runtime.request("refresh")["ok"]
+            status = runtime.read_status()
+            assert status["picked"] and status["degraded"], status
+            with opener.open("http://proxygate.smoke/grace", timeout=10) as response:
+                assert response.read() == b"proxygate-smoke-ok"
+            close_after_connect.clear()
+            assert runtime.request("refresh")["ok"]
+            assert not runtime.read_status()["degraded"]
             report=data/'gui-smoke.json'
             with (args.output/'gui.log').open('wb') as log:
                 gui=subprocess.Popen([str(exe),'--background','--smoke-report',str(report)],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
@@ -109,7 +124,7 @@ def main():
             if gui.wait(timeout=20) != 0:raise RuntimeError(f"GUI exited with code {gui.returncode}")
             screenshot=data/'gui-smoke.png'
             if screenshot.exists():shutil.copy2(screenshot,args.output/'native-window.png')
-            final={'packaged_engine':True,'native_gui':ui,'tls_probes':counts['tls_probes'],
+            final={'packaged_engine':True,'tls_eof_grace':True,'gateway_path_checked':True,'native_gui':ui,'tls_probes':counts['tls_probes'],
                    'forwarded_requests':counts['forwarded_requests'],'status_read_after_gui_exit':bool(runtime.read_status())}
             assert final['tls_probes']>0 and final['forwarded_requests']>0 and final['status_read_after_gui_exit']
             (args.output/'smoke.json').write_text(json.dumps(final,ensure_ascii=False,indent=2),encoding='utf-8')
