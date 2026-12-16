@@ -2,6 +2,13 @@
 import math
 
 
+def path_warning(status):
+    if status.get("degraded"):
+        return "目标探测异常，暂留当前出口"
+    failed = [str(port) for port, result in status.get("paths", {}).items() if not result["reachable"]]
+    return "入口探测异常 · " + ", ".join(failed) if failed else ""
+
+
 def selected_latency(status):
     """Only expose a fresh completed probe for the currently selected exit."""
     if not status or not status.get("running") or not status.get("picked") or status.get("error"):
@@ -9,7 +16,7 @@ def selected_latency(status):
     age = status.get("probe_age_seconds")
     if age is None or age > max(30, status.get("probe_interval", 10) * 2 + 5):
         return None
-    if (status.get("confirmation") or {}).get("port") == status["picked"]:
+    if path_warning(status) or (status.get("confirmation") or {}).get("port") == status["picked"]:
         return None
     result = status.get("results", {}).get("%s:%s" % (status.get("picked_name"), status["picked"])) or {}
     code, latency = result.get("http_status"), result.get("latency_ms")
@@ -50,6 +57,8 @@ def tray_presentation(status):
         elif (status.get("confirmation") or {}).get("port") == status["picked"]:
             pending = status["confirmation"]
             color, message = "amber", "OpenAI 探测待复核 · %s/%s" % (pending["attempt"], pending["limit"])
+        elif path_warning(status):
+            color, message = "amber", path_warning(status)
         elif not result.get("reachable"):
             color, message = "red", "OpenAI 不可达"
         elif result.get("http_status") == 401 or 200 <= (result.get("http_status") or 0) < 300:

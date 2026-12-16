@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from tray_status import tray_presentation, selected_latency, compact_latency
+from tray_status import path_warning, tray_presentation, selected_latency, compact_latency
 from proxygate_core import VERSION, atomic_json, validate_config, valid_port
 from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
@@ -97,6 +97,8 @@ class Api:
         st.update(version=VERSION, platform="macOS" if IS_MAC else "Windows", bridge=bridge,
                   autostart=self.isAutostart(), system_summary=system_summary(),
                   data_dir=str(DATA_DIR), can_change_port=not (IS_MAC and bridge_status().get("running")))
+        st["path_warning"] = path_warning(st)
+        st.pop("forwarding", None)
         return st
 
     def _configure(self, fn):

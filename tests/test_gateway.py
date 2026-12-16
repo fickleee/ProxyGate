@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from proxygate_core import Gateway, atomic_json, validate_config
+from proxygate_core import Gateway, ProbeResult, atomic_json, validate_config
 
 
 def free_port():
@@ -206,6 +206,33 @@ class GatewayTests(unittest.TestCase):
             c.settimeout(3);c.sendall(b'unique-request');self.assertEqual(c.recv(128),b'ACK')
         thread.join(2);self.assertEqual(payload,[b'unique-request'])
 
+    def test_forwarding_metrics_are_bounded_and_exclude_payload(self):
+        from unittest.mock import patch
+        client, left = socket.socketpair()
+        right, server = socket.socketpair()
+        with client, left, right, server:
+            self.gate.picked = (1234, "A")
+            self.gate._candidates = [self.gate.picked]
+            self.gate.results = {"A:1234": ProbeResult(500, True, 20, "可达", 401)}
+            client.sendall(b"private")
+            client.shutdown(socket.SHUT_WR)
+            with patch("proxygate_core.socket.create_connection", return_value=right):
+                self.gate._handle(left)
+            self.assertEqual(server.recv(16), b"private")
+        stats = self.gate.forwarding
+        self.assertEqual(stats["active"], 0)
+        self.assertEqual(stats["peak_active"], 1)
+        flow = self.gate.recent_flows[-1]
+        self.assertIn("first_up_ms", flow)
+        self.assertEqual(flow["up_bytes"], 7)
+        self.assertNotIn("private", json.dumps(flow))
+        with patch("proxygate_core.socket.create_connection", side_effect=ConnectionRefusedError()):
+            for _ in range(35):
+                with socket.socket() as sock:
+                    self.gate._handle(sock)
+        self.assertEqual(stats["failed"], 35)
+        self.assertEqual(len(self.gate.recent_flows), 32)
+
     def test_full_duplex_with_backpressure(self):
         from concurrent.futures import ThreadPoolExecutor
         from contextlib import ExitStack
@@ -247,7 +274,7 @@ class GatewayTests(unittest.TestCase):
             with patch.object(stop, "is_set", side_effect=[False, False, True]):
                 self.gate._accept(server, stop)
             dropped.close.assert_called_once()
-            self.assertEqual(worker.call_args.kwargs["args"], (next_client,))
+            self.assertIs(worker.call_args.kwargs["args"][0], next_client)
 
     def test_fake_connect_200_is_not_health(self):
         srv=socket.socket();srv.bind(('127.0.0.1',0));srv.listen();port=srv.getsockname()[1]
