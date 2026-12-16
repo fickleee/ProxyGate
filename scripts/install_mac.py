@@ -138,6 +138,10 @@ def main(source):
     info = plistlib.loads((source/'Contents/Info.plist').read_bytes())
     if info.get('CFBundleIdentifier') != 'com.zihan.proxygate' or info.get('CFBundleShortVersionString') != VERSION:
         raise RuntimeError('Unexpected application')
+    if APP.exists():
+        current = plistlib.loads((APP/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+        if tuple(map(int, current.split('.'))) > tuple(map(int, VERSION.split('.'))):
+            raise RuntimeError(f'Refusing ProxyGate downgrade from {current} to {VERSION}')
     nested = source/'Contents/Helpers/ProxyBridge.app'
     if not nested.exists():
         raise RuntimeError('Embedded controller missing')

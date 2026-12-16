@@ -59,6 +59,18 @@ class MacRegistrationTests(unittest.TestCase):
         (path / "Contents/MacOS/ProxyGate").write_bytes(code)
         (path / "Contents/_CodeSignature/CodeResources").write_bytes(b"resources")
 
+    def test_reject_downgrade_before_touching_data_or_services(self):
+        app, source = self.root / "ProxyGate.app", self.root / "old.app"
+        with patch.object(self.install, "VERSION", "2.1.10"):
+            self.make_app(app, b"new")
+        with patch.object(self.install, "VERSION", "2.1.9"), patch.object(self.install, "APP", app), \
+             patch.object(self.install, "ensure_data") as ensure, patch.object(self.install, "run") as run:
+            self.make_app(source, b"old")
+            with self.assertRaisesRegex(RuntimeError, "downgrade"):
+                self.install.main(source)
+            ensure.assert_not_called()
+            run.assert_not_called()
+
     def test_same_bundle_compares_code_not_just_version(self):
         first, second = self.root / "first.app", self.root / "second.app"
         self.make_app(first, b"one"); self.make_app(second, b"one")

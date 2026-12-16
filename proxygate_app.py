@@ -361,6 +361,9 @@ def collect_native_smoke(api, report):
         _window.hide()
         if IS_MAC:
             wait_js("document.hidden && Boolean(macStatusReader())")
+            assert _window.evaluate_js("!document.getElementById('tun-row').classList.contains('hidden') && "
+                                       "typeof document.getElementById('purge-tun').onclick === 'function' && "
+                                       "typeof window.pywebview.api.purgeTun === 'function'")
             _window.run_js("window.hiddenStatusReads=0; const readNormally=readStatus; "
                            "readStatus=()=>{window.hiddenStatusReads++;return readNormally()}")
             time.sleep(3.5)
