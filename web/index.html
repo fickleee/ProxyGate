@@ -34,6 +34,11 @@ let notice=st.error||(!st.managed?'现有网关仍在运行。统一版尚未接
 const rowsHTML=st.backends.map(b=>{let r=st.results[b.name+':'+b.port]||{};let selected=st.picked===b.port&&st.running;let confirming=st.confirmation?.port===b.port;let note=!b.enabled?'已停用':!st.running?'未运行':confirming?'探测复核中 · '+st.confirmation.attempt+'/'+st.confirmation.limit:st.shadow_active&&st.shadow_port===b.port?'兼容端口':r.note||'待探测';let cls=confirming?'warn':b.enabled&&st.running&&r.reachable?'good':r.note&&r.note.includes('被拒')?'warn':'';return '<tr class="'+(selected?'row-selected':'')+'"><td><div class="software"><span class="monogram">'+esc(b.name.slice(0,1).toUpperCase())+'</span><span>'+esc(b.name)+(selected?'<small class="badge">使用中</small>':'')+(b.discovered?'<small class="badge">新发现</small>':'')+'</span></div></td><td class="port">'+b.port+'</td><td><span class="status '+cls+'">'+esc(note)+'</span>'+(r.latency_ms!=null&&b.enabled&&st.running?'<div class="sub" style="margin-top:3px" data-latency-port="'+b.port+'">— ms</div>':'')+'</td><td><div class="row-actions">'+(b.discovered?'<button data-action="adopt" data-port="'+b.port+'">加入列表</button>':'<button data-action="select" data-port="'+b.port+'" '+(!b.enabled||(selected&&st.preferred_port===b.port)?'disabled':'')+'>'+ (selected&&st.preferred_port===b.port?'已选择':'选择')+'</button><button class="quiet" data-action="toggle" data-port="'+b.port+'">'+(b.enabled?'停用':'启用')+'</button><button class="quiet" data-action="edit" data-port="'+b.port+'">编辑</button>')+'</div></td></tr>'}).join('')||'<tr><td colspan="4" class="empty">添加正在使用的代理软件，或开启自动发现</td></tr>';
 if(render.rowsHTML!==rowsHTML){$('rows').innerHTML=rowsHTML;render.rowsHTML=rowsHTML}for(const b of st.backends){const el=document.querySelector('[data-latency-port="'+b.port+'"]');const r=st.results[b.name+':'+b.port];if(el&&r?.latency_ms!=null)el.textContent=r.latency_ms+' ms'}
 $('count').textContent=st.backends.length+' 个入口';$('logs').textContent=st.logs.join('\n')||'暂无日志';$('bridge-summary').textContent=st.bridge.label;$('bridge-detail').textContent=st.bridge.label+(st.bridge.port?' · 统一入口 '+st.bridge.port:'');$('shadow-detail').textContent=st.shadow_active?'兼容入口 '+st.shadow_port+' 运行中':'';$('bridge-row').classList.toggle('hidden',!st.bridge.supported);$('tun-row').classList.toggle('hidden',!st.bridge.supported);renderControls(st)}
+let managerVisible=true;
+function setManagerVisible(visible){
+  managerVisible=visible;
+  document.dispatchEvent(new Event('managervisibilitychange'));
+}
 const macStatusReader=()=>window.webkit?.messageHandlers?.proxyGateStatus;
 async function readStatus(){
   const reader=macStatusReader();
@@ -50,13 +55,14 @@ $('probe').onclick=()=>call('command',['refresh'],$ ('probe'));$('toggle-gateway
   let timer;
   function updatePolling(){
     clearInterval(timer);
-    if(!document.hidden){
+    if(managerVisible&&!document.hidden){
       refresh();
       timer=setInterval(refresh,3000);
     }
   }
   document.addEventListener('visibilitychange',updatePolling);
-  if(document.hidden)refresh();
+  document.addEventListener('managervisibilitychange',updatePolling);
+  if(!managerVisible||document.hidden)refresh();
   updatePolling();
 });
 </script></body></html>

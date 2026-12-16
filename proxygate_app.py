@@ -313,6 +313,20 @@ class Api:
         return {"ok": True}
 
 
+def bind_windows_visibility():
+    # WinForms Hide() does not reliably trigger WebView2 visibilitychange.
+    # This runs on the UI thread, so never block on evaluate_js here.
+    form = _window.native
+    view = form.browser.webview
+
+    def sync_visibility(sender, event):
+        if not _quitting and view.CoreWebView2 is not None:
+            view.ExecuteScriptAsync("window.setManagerVisible?.(%s)" % json.dumps(bool(form.Visible)))
+
+    form.VisibleChanged += sync_visibility
+    view.NavigationCompleted += sync_visibility
+
+
 def show_window(*args):
     if _window:
         _window.show()
@@ -370,15 +384,18 @@ def collect_native_smoke(api, report):
         wait_tray("green")
         _window.hide()
         if IS_WIN:
-            wait_js("document.hidden && !polling")
+            wait_js("managerVisible === false && !polling")
             _window.run_js("window.statusReads=0; const originalRead=readStatus; "
                            "readStatus=()=>{window.statusReads++;return originalRead()}")
             time.sleep(3.5)
             assert _window.evaluate_js("window.statusReads") == 0, "Hidden status polling"
             show_window()
-            wait_js("!document.hidden && window.statusReads > 0 && !polling")
-            _window.hide()
-            wait_js("document.hidden && !polling")
+            wait_js("managerVisible && !document.hidden && window.statusReads > 0 && !polling")
+            _window.destroy()  # Closing the manager should hide it to the tray.
+            wait_js("managerVisible === false && !polling")
+            reads = _window.evaluate_js("window.statusReads")
+            time.sleep(3.5)
+            assert _window.evaluate_js("window.statusReads") == reads, "Polling after close"
             _window.run_js("readStatus=originalRead; window.batchDone=false; "
                            "(async()=>{for(let i=0;i<20;i++) {"
                            "if(!(await readStatus()).managed)throw Error('Missing gateway')"
@@ -524,6 +541,7 @@ def main():
                                     hidden="--background" in sys.argv)
     if IS_WIN:
         _window._callbacks = WindowsCallbacks()
+        _window.events.before_show += bind_windows_visibility
     if IS_MAC:
         from mac_status import install_status_reader
         _window.events.before_show += lambda: install_status_reader(_window, api.getStatus)
