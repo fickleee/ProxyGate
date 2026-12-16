@@ -206,6 +206,49 @@ class GatewayTests(unittest.TestCase):
             c.settimeout(3);c.sendall(b'unique-request');self.assertEqual(c.recv(128),b'ACK')
         thread.join(2);self.assertEqual(payload,[b'unique-request'])
 
+    def test_full_duplex_with_backpressure(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            client, left = socket.socketpair()
+            right, server = socket.socketpair()
+            for sock in (client, left, right, server):
+                stack.enter_context(sock)
+                sock.settimeout(10)
+            right.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            payload = bytes(range(256)) * 4096
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pump = pool.submit(self.gate._pump, left, right)
+                upload = pool.submit(client.sendall, payload)
+                try:
+                    # A slow receiver must not stall downstream traffic.
+                    self.assertEqual(server.recv(1), payload[:1])
+                    server.sendall(b"!")
+                    self.assertEqual(client.recv(1), b"!")
+                    data = bytearray(payload[:1])
+                    while len(data) < len(payload):
+                        chunk = server.recv(16384)
+                        self.assertTrue(chunk)
+                        data.extend(chunk)
+                    self.assertEqual(data, payload)
+                    upload.result(timeout=5)
+                finally:
+                    client.shutdown(socket.SHUT_WR)
+                pump.result(timeout=5)
+
+    def test_accept_recovers_when_thread_start_fails(self):
+        from unittest.mock import Mock, patch
+        server, dropped, next_client = Mock(), Mock(), Mock()
+        server.accept.side_effect = [(dropped, None), (next_client, None)]
+        stop = threading.Event()
+        with patch("proxygate_core.threading.Thread") as worker:
+            worker.return_value.start.side_effect = [RuntimeError("thread limit"), None]
+            with patch.object(stop, "is_set", side_effect=[False, False, True]):
+                self.gate._accept(server, stop)
+            dropped.close.assert_called_once()
+            self.assertEqual(worker.call_args.kwargs["args"], (next_client,))
+
     def test_fake_connect_200_is_not_health(self):
         srv=socket.socket();srv.bind(('127.0.0.1',0));srv.listen();port=srv.getsockname()[1]
         def server():

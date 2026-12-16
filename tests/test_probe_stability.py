@@ -79,6 +79,27 @@ class ProbeStabilityTests(unittest.TestCase):
         self.assertIsNone(self.gate.confirmation)
         self.assertEqual(self.gate.check_backend.call_count, 3)
 
+    def test_backup_recovers_during_confirmation(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["backends"].append({"name": "B", "port": 9435, "enabled": True})
+        self.gate.save_config(cfg)
+        backup = iter([FAILED, HEALTHY])
+        self.gate.check_backend.side_effect = lambda p: FAILED if p == 6064 else next(backup)
+        self.refresh()
+        self.assertEqual(self.gate.picked, (9435, "B"))
+        self.assertIsNone(self.gate.confirmation)
+        self.assertFalse(any("暂无可用代理" in line for line in self.gate.logs))
+
+    def test_certificate_failure_excludes_backup_from_confirmation(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["backends"].append({"name": "B", "port": 9435, "enabled": True})
+        self.gate.save_config(cfg)
+        cert = FAILED._replace(failure_kind="certificate")
+        self.gate.check_backend.side_effect = lambda p: FAILED if p == 6064 else cert
+        self.refresh()
+        self.assertIsNone(self.gate.picked)
+        self.assertEqual(sum(c.args == (9435,) for c in self.gate.check_backend.call_args_list), 1)
+
     def test_never_healthy_route_is_not_retained(self):
         self.gate.picked, self.gate.results = None, {}
         self.gate.check_backend.return_value = FAILED

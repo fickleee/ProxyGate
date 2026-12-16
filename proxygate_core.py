@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import re
+import selectors
 import socket
 import ssl
 import subprocess
@@ -288,6 +289,32 @@ class Gateway:
                 suffix = " · 证书校验失败，立即停止使用此出口"
             self.log("%s · %d：%s%s" % (name, port, reason, suffix))
 
+    @staticmethod
+    def _choose(candidates, results, preferred_port, old):
+        good = [b for b in candidates if results["%s:%d" % (b[1], b[0])].reachable]
+        if not good:
+            return None
+        for candidate in good:
+            if candidate[0] == preferred_port:
+                return candidate
+
+        def score(b):
+            return results["%s:%d" % (b[1], b[0])].score
+
+        best = max(good, key=score)
+        if not preferred_port and old in good and score(best) - score(old) < max(100, (100000 - score(old)) * .25):
+            return old
+        return best
+
+    def _probe_batch(self, candidates):
+        results = {}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            work = {pool.submit(self.check_backend, p): (p, n) for p, n in candidates}
+            for future in as_completed(work):
+                p, n = work[future]
+                results["%s:%d" % (n, p)] = ProbeResult(*future.result())
+        return results
+
     def refresh(self, force=False):
         now = time.monotonic()
         cfg = self.load_config()
@@ -307,22 +334,8 @@ class Gateway:
             if self._shadow:
                 excluded.add(cfg["shadow_port"])
             candidates = [(p, n) for p, n in candidates if p not in excluded]
-            results = {}
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                work = {pool.submit(self.check_backend, p): (p, n) for p, n in candidates}
-                for future in as_completed(work):
-                    p, n = work[future]
-                    results["%s:%d" % (n, p)] = ProbeResult(*future.result())
-            good = [(p, n) for p, n in candidates if results["%s:%d" % (n, p)][1]]
-            score = lambda b: results["%s:%d" % (b[1], b[0])][0]
-            best = max(good, key=score) if good else None
-            preferred = next((b for b in good if b[0] == cfg["preferred_port"]), None)
-            if preferred:
-                best = preferred
-            elif not cfg["preferred_port"] and self.picked in good and best:
-                # Retain healthy connections' preferred route unless there is a meaningful improvement.
-                if score(best) - score(old) < max(100, (100000 - score(old)) * .25):
-                    best = old
+            results = self._probe_batch(candidates)
+            best = self._choose(candidates, results, cfg["preferred_port"], old)
             failed_old = results.get("%s:%d" % (old[1], old[0])) if old else None
             confirm = bool(best is None and old in candidates and old_result and old_result[1] and
                            failed_old and failed_old.failure_kind != "certificate")
@@ -342,13 +355,18 @@ class Gateway:
                         return self.picked
                     if self.cfg != cfg or stop is not self._stop or stop.is_set():
                         return self.picked
-                    retry = ProbeResult(*self.check_backend(old[0]))
-                    results["%s:%d" % (old[1], old[0])] = retry
-                    self._record_probe(old, retry, attempt + 1 if not retry.reachable else None)
-                    if retry.reachable:
-                        best = old
+                    # A backup may recover while the old route is being confirmed.
+                    # Do not repeat broad port discovery or retry certificate failures.
+                    retry = [(p, n) for p, n in candidates if (p, n) == old or
+                             (p in known and results["%s:%d" % (n, p)].failure_kind != "certificate")]
+                    results.update(self._probe_batch(retry))
+                    for candidate in retry:
+                        result = results["%s:%d" % (candidate[1], candidate[0])]
+                        self._record_probe(candidate, result, attempt + 1 if candidate == old else None)
+                    best = self._choose(retry, results, cfg["preferred_port"], old)
+                    if best:
                         break
-                    if retry.failure_kind == "certificate":
+                    if results["%s:%d" % (old[1], old[0])].failure_kind == "certificate":
                         break
             with self._lock:
                 if self.cfg != cfg or stop is not self._stop or stop.is_set():
@@ -380,32 +398,60 @@ class Gateway:
                     break
                 except OSError:
                     continue
-            if upstream is None:
-                client.close()
-                return
-            threading.Thread(target=self._pump, args=(client, upstream), daemon=True).start()
-            self._pump(upstream, client)
-        except Exception:
-            client.close()
-
-    @staticmethod
-    def _pump(src, dst):
-        try:
-            src.settimeout(IDLE_TIMEOUT)
-            while True:
-                chunk = src.recv(65536)
-                if not chunk:
-                    break
-                dst.sendall(chunk)
+            if upstream is not None:
+                try:
+                    self._pump(client, upstream)
+                finally:
+                    upstream.close()
         except OSError:
             pass
         finally:
-            for s in (src, dst):
-                try:
-                    s.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                s.close()
+            client.close()
+
+    @staticmethod
+    def _pump(client, upstream):
+        # One thread per tunnel. Backpressure in one direction must not block
+        # the other. Buffer at most one chunk per destination.
+        peer = {client: upstream, upstream: client}
+        pending = {}
+        # poll has no FD_SETSIZE ceiling on Unix. Windows select only
+        # sees the two sockets in this tunnel.
+        selector = getattr(selectors, "PollSelector", selectors.SelectSelector)
+        with selector() as ready:
+            for sock in peer:
+                sock.setblocking(False)
+            while True:
+                for sock, other in peer.items():
+                    events = 0 if other in pending else selectors.EVENT_READ
+                    if sock in pending:
+                        events |= selectors.EVENT_WRITE
+                    if sock in ready.get_map():
+                        if events:
+                            ready.modify(sock, events)
+                        else:
+                            ready.unregister(sock)
+                    elif events:
+                        ready.register(sock, events)
+                events = ready.select(IDLE_TIMEOUT)
+                if not events:
+                    return
+                for key, mask in events:
+                    sock = key.fileobj
+                    try:
+                        if mask & selectors.EVENT_WRITE:
+                            sent = sock.send(pending[sock])
+                            if not sent:
+                                return
+                            pending[sock] = pending[sock][sent:]
+                            if not pending[sock]:
+                                del pending[sock]
+                        if mask & selectors.EVENT_READ:
+                            chunk = sock.recv(65536)
+                            if not chunk:
+                                return
+                            pending[peer[sock]] = memoryview(chunk)
+                    except BlockingIOError:
+                        continue
 
     def _accept(self, server, stop):
         while not stop.is_set():
@@ -413,9 +459,18 @@ class Gateway:
                 conn, _ = server.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            except OSError as exc:
+                if stop.is_set() or server.fileno() < 0:
+                    break
+                self.log("接收连接暂时失败：" + str(exc))
+                stop.wait(.5)
+                continue
+            try:
+                threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            except RuntimeError as exc:
+                conn.close()
+                self.log("无法创建转发线程：" + str(exc))
+                stop.wait(.1)
 
     @staticmethod
     def _listen(port):
@@ -424,7 +479,7 @@ class Gateway:
         srv.setsockopt(socket.SOL_SOCKET, option, 1)
         try:
             srv.bind(("127.0.0.1", port))
-            srv.listen(128)
+            srv.listen(socket.SOMAXCONN)
             srv.settimeout(.5)
             return srv
         except Exception:
