@@ -65,6 +65,15 @@ def system_summary():
         return "系统代理状态暂时无法读取"
 
 
+class WindowsCallbacks(dict):
+    """pywebview 6.2.1 registers every evaluate_js call, including bridge
+    replies. Only async callbacks receive a completion that removes the ID.
+    """
+    def __setitem__(self, key, callback):
+        if callback is not None:
+            super().__setitem__(key, callback)
+
+
 class Api:
     def getStatus(self):
         cfg = read_config()
@@ -299,7 +308,8 @@ class Api:
         global _quitting
         _quitting = True
         # Only the GUI process exits; the separately managed gateway keeps forwarding.
-        threading.Timer(.3, lambda: os._exit(0)).start()
+        # Let WinForms dispose WebView2 and unwind the tray message loop.
+        threading.Timer(.3, _window.destroy if IS_WIN else lambda: os._exit(0)).start()
         return {"ok": True}
 
 
@@ -334,7 +344,7 @@ def collect_native_smoke(api, report):
                 value=_window.evaluate_js(expression)
                 if value:return value
                 time.sleep(.2)
-            raise TimeoutError("Native GUI state did not settle")
+            raise TimeoutError("Native GUI state did not settle: " + expression)
         wait_js("document.getElementById('exit').textContent === 'Smoke proxy'")
         assert _window.evaluate_js("document.title") == "ProxyGate"
         assert _window.evaluate_js("document.getElementById('version') === null")
@@ -359,6 +369,22 @@ def collect_native_smoke(api, report):
             raise TimeoutError("Native tray did not become " + color)
         wait_tray("green")
         _window.hide()
+        if IS_WIN:
+            wait_js("document.hidden && !polling")
+            _window.run_js("window.statusReads=0; const originalRead=readStatus; "
+                           "readStatus=()=>{window.statusReads++;return originalRead()}")
+            time.sleep(3.5)
+            assert _window.evaluate_js("window.statusReads") == 0, "Hidden status polling"
+            show_window()
+            wait_js("!document.hidden && window.statusReads > 0 && !polling")
+            _window.hide()
+            wait_js("document.hidden && !polling")
+            _window.run_js("readStatus=originalRead; window.batchDone=false; "
+                           "(async()=>{for(let i=0;i<20;i++) {"
+                           "if(!(await readStatus()).managed)throw Error('Missing gateway')"
+                           "}window.batchDone=true})().catch(e=>window.batchDone=String(e))")
+            assert wait_js("window.batchDone") is True
+            assert not _window._callbacks, "WebView2 retained completed bridge calls"
         if IS_MAC:
             wait_js("document.hidden && Boolean(macStatusReader())")
             assert _window.evaluate_js("!document.getElementById('tun-row').classList.contains('hidden') && "
@@ -451,6 +477,8 @@ def collect_native_smoke(api, report):
                 "latency_updates_while_hidden":True,"latency_samples":latency_samples,
                 "stopped_or_pending_latency_cleared":True,
                 "confirmed_failure_is_red":True,"failure_and_recovery_logged":True}
+        if IS_WIN:
+            result.update(hidden_polling_paused=True, polling_resumed=True, retained_callbacks=len(_window._callbacks))
         logs = read_status()["logs"]
         assert any("连续 3 次失败" in line and "403" in line for line in logs), logs
         assert any("探测恢复" in line for line in logs), logs
@@ -464,7 +492,8 @@ def collect_native_smoke(api, report):
             result["screenshot_note"]=str(exc)
         atomic_json(report,result)
     except Exception as exc:
-        atomic_json(report,{"ok":False,"error":str(exc)})
+        import traceback
+        atomic_json(report,{"ok":False,"error":str(exc),"traceback":traceback.format_exc()})
     finally:
         api.quitApp()
 
@@ -493,6 +522,8 @@ def main():
     _window = webview.create_window("ProxyGate", str(RESOURCE_DIR / "web/index.html"), js_api=api,
                                     width=1080, height=780, min_size=(780, 600), background_color="#f6f7f9",
                                     hidden="--background" in sys.argv)
+    if IS_WIN:
+        _window._callbacks = WindowsCallbacks()
     if IS_MAC:
         from mac_status import install_status_reader
         _window.events.before_show += lambda: install_status_reader(_window, api.getStatus)
@@ -507,7 +538,7 @@ def main():
 
     def background():
         def watch_reopen():
-            while True:
+            while not _quitting:
                 marker = DATA_DIR / "show.request"
                 if marker.exists():
                     marker.unlink(missing_ok=True)
@@ -578,31 +609,37 @@ def main():
         else:
             import pystray
             from PIL import Image
-            from tray_windows import latency_icon
-            images = {color: Image.open(RESOURCE_DIR / ("assets/tray-%s.png" % color)).convert("RGBA")
-                      for color in ("green", "red", "amber", "gray")}
+            from tray_windows import TrayImages
+            images = {}
+            for color in ("green", "red", "amber", "gray"):
+                with Image.open(RESOURCE_DIR / ("assets/tray-%s.png" % color)) as asset:
+                    images[color] = asset.convert("RGBA")
             _tray = pystray.Icon("ProxyGate", images["gray"], "ProxyGate · 正在读取状态",
                                  menu=pystray.Menu(pystray.MenuItem("打开代理管理", show_window, default=True),
                                                    pystray.MenuItem("退出界面（代理继续运行）", lambda *args: api.quitApp())))
             def ready(icon):
                 icon.visible = True
                 tray_ready.set()
+                renderer = TrayImages(images)
                 def apply_status(color, title, latency):
                     global _tray_state
-                    image = latency_icon(latency, color) if latency is not None else images[color]
-                    icon.icon = image
+                    image = renderer.apply(icon, color, latency)
                     icon.title = title
                     _tray_state = {"color": color, "title": icon.title,
                                    "latency_ms": latency, "latency_text": compact_latency(latency),
                                    "native_icon_handle_present": bool(getattr(icon, "_icon_handle", None)),
                                    "icon_matches_expected": icon.icon is image,
                                    "icon_matches_asset": icon.icon is images[color]}
-                watch_tray(apply_status)
+                try:
+                    watch_tray(apply_status)
+                finally:
+                    renderer.close()
             _tray.run(ready)
     webview.start(background, debug=False)
     _quitting = True
     if IS_WIN and _tray:
         _tray.stop()
+        _tray = None
     gui_lock.close()
     return 0
 

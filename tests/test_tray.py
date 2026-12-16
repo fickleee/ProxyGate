@@ -118,6 +118,26 @@ class TrayTests(unittest.TestCase):
         self.assertEqual([state[0] for state in updates], ["green", "green"])
         self.assertEqual([state[2] for state in updates], [127, 832])
 
+    def test_windows_reuses_identical_badge_and_releases_replaced_images(self):
+        from tray_windows import TrayImages
+        icon, gray = MagicMock(), MagicMock()
+        images = TrayImages({"gray": gray})
+        first, second = MagicMock(), MagicMock()
+        with patch("tray_windows.latency_icon", side_effect=[first, second]) as draw:
+            images.apply(icon, "green", 1201)
+            images.apply(icon, "green", 1204)
+            draw.assert_called_once_with(1201, "green")
+            first.close.assert_not_called()
+            images.apply(icon, "amber", 1204)
+            first.close.assert_called_once()
+            self.assertIs(icon.icon, second)
+            images.apply(icon, "gray", None)
+            second.close.assert_called_once()
+            self.assertIs(icon.icon, gray)
+            gray.close.assert_not_called()
+            images.close()
+            gray.close.assert_called_once()
+
     def test_windows_compact_readout_keeps_seconds_explicit(self):
         for value, expected in ((None, ""), (0, "0"), (48, "48"), (999, "999"), (1234, "1.2s")):
             self.assertEqual(compact_latency(value), expected)

@@ -47,7 +47,6 @@ $('edit-form').insertAdjacentHTML('beforeend','<button type="button" id="delete-
 $('nav-proxies').onclick=()=>page('proxies');$('nav-settings').onclick=()=>page('settings');$('go-settings').onclick=()=>page('settings');
 $('probe').onclick=()=>call('command',['refresh'],$ ('probe'));$('toggle-gateway').onclick=()=>{if(state?.running&&!confirm('停止后，新连接将暂时无法通过网关。继续停止？'))return;call('command',[state?.running?'stop':'start'],$ ('toggle-gateway'))};$('auto').onclick=()=>call('selectBackend',[null],$('auto'));$('discover').onchange=e=>call('setAutoDiscover',[e.target.checked]);$('autostart').onchange=e=>call('setAutostart',[e.target.checked]);$('save-port').onclick=()=>call('setListenPort',[$('listen-port').value],$('save-port'));$('reconnect').onclick=()=>call('reconnectBridge',[],$('reconnect'));$('purge-tun').onclick=()=>call('purgeTun',[],$('purge-tun'));$('import').onclick=()=>call('importConfig',[],$('import'));$('export').onclick=()=>call('exportConfig',[],$('export'));$('open-data').onclick=()=>call('openData',[],$('open-data'));$('quit').onclick=()=>call('quitApp');window.addEventListener('pywebviewready',()=>{
   ready=true;
-  if(!macStatusReader()){refresh();setInterval(refresh,3000);return}
   let timer;
   function updatePolling(){
     clearInterval(timer);

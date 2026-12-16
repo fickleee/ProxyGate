@@ -2,6 +2,31 @@
 from tray_status import compact_latency
 
 
+class TrayImages:
+    """Own only the current numeric badge and the four static assets."""
+    def __init__(self, assets):
+        self.assets = assets
+        self.key = None
+        self.badge = None
+
+    def apply(self, icon, color, latency):
+        key = (color, compact_latency(latency))
+        if key != self.key:
+            previous = self.badge
+            self.badge = latency_icon(latency, color) if latency is not None else None
+            icon.icon = self.badge or self.assets[color]
+            self.key = key
+            if previous is not None:
+                previous.close()
+        return self.badge or self.assets[color]
+
+    def close(self):
+        if self.badge is not None:
+            self.badge.close()
+        for asset in self.assets.values():
+            asset.close()
+
+
 def latency_icon(latency, color):
     from PIL import Image, ImageDraw, ImageFont
     text = compact_latency(latency)

@@ -28,6 +28,21 @@ def wait_for(check, timeout=50):
     raise TimeoutError('Packaged application did not reach the expected state')
 
 
+def read_gui_report(report, gui):
+    # atomic_json publishes the complete UTF-8 file in one rename. Only wait
+    # for publication, never retry a decoding or JSON error as "not ready".
+    def published():
+        code = gui.poll()
+        if report.exists():
+            return True
+        if code is not None:
+            raise RuntimeError(f"GUI exited with code {code} before writing {report.name}")
+        return False
+
+    wait_for(published, 100)
+    return json.loads(report.read_text(encoding="utf-8"))
+
+
 def terminate(process):
     if process is None or process.poll() is not None:return
     if os.name=='nt':
@@ -73,7 +88,7 @@ def main():
         probe=socket.socket();probe.bind(('127.0.0.1',0));port=probe.getsockname()[1];probe.close()
         config={'listen_port':port,'auto_discover':False,'probe_interval':10,'shadow_port':None,'preferred_port':None,
                 'backends':[{'name':'Smoke proxy','port':server.server_address[1],'enabled':True}]}
-        (data/'config.json').write_text(json.dumps(config))
+        (data/'config.json').write_text(json.dumps(config), encoding='utf-8')
         os.environ['PROXYGATE_DATA_DIR']=str(data)
         env=os.environ.copy();env['SSL_CERT_FILE']=str(cert)
         sys.path.insert(0,str(ROOT));import runtime
@@ -89,16 +104,16 @@ def main():
             report=data/'gui-smoke.json'
             with (args.output/'gui.log').open('wb') as log:
                 gui=subprocess.Popen([str(exe),'--background','--smoke-report',str(report)],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
-            ui=wait_for(lambda:json.loads(report.read_text()) if report.exists() else None,100)
+            ui=read_gui_report(report, gui)
             if not ui.get('ok'):raise AssertionError(ui)
-            gui.wait(timeout=20)
+            if gui.wait(timeout=20) != 0:raise RuntimeError(f"GUI exited with code {gui.returncode}")
             screenshot=data/'gui-smoke.png'
             if screenshot.exists():shutil.copy2(screenshot,args.output/'native-window.png')
             final={'packaged_engine':True,'native_gui':ui,'tls_probes':counts['tls_probes'],
                    'forwarded_requests':counts['forwarded_requests'],'status_read_after_gui_exit':bool(runtime.read_status())}
             assert final['tls_probes']>0 and final['forwarded_requests']>0 and final['status_read_after_gui_exit']
-            (args.output/'smoke.json').write_text(json.dumps(final,ensure_ascii=False,indent=2))
-            print(json.dumps(final,ensure_ascii=False))
+            (args.output/'smoke.json').write_text(json.dumps(final,ensure_ascii=False,indent=2),encoding='utf-8')
+            print(json.dumps(final))
         finally:
             terminate(gui);terminate(engine);server.shutdown();server.server_close()
 
