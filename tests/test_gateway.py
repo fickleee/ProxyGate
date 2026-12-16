@@ -230,8 +230,26 @@ class GatewayTests(unittest.TestCase):
             for _ in range(35):
                 with socket.socket() as sock:
                     self.gate._handle(sock)
-        self.assertEqual(stats["failed"], 35)
+        self.assertEqual(stats["setup_failed"], 35)
         self.assertEqual(len(self.gate.recent_flows), 32)
+
+    def test_distinguish_client_reset_from_backend_and_setup_errors(self):
+        from unittest.mock import Mock, patch
+        self.gate.picked = (1234, "A")
+        self.gate._candidates = [self.gate.picked]
+        self.gate.results = {"A:1234": ProbeResult(500, True, 20, "可达", 401)}
+
+        def reset(client, upstream, flow, start):
+            flow.update(stage=stage, down_bytes=128)
+            raise ConnectionResetError()
+
+        with patch("proxygate_core.socket.create_connection"), patch.object(self.gate, "_pump", reset):
+            for stage in ("读取客户端", "读取后端"):
+                self.gate._handle(Mock())
+        self.assertEqual(self.gate.forwarding["client_resets"], 1)
+        self.assertEqual(self.gate.forwarding["io_errors"], 1)
+        self.assertEqual(self.gate.forwarding["setup_failed"], 0)
+        self.assertEqual(self.gate.forwarding["active"], 0)
 
     def test_full_duplex_with_backpressure(self):
         from concurrent.futures import ThreadPoolExecutor

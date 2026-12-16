@@ -123,7 +123,8 @@ class Gateway:
         self.grace_until = 0.0
         self.paths = {}
         self._path_lock = threading.Lock()
-        self.forwarding = dict(accepted=0, pending=0, active=0, failed=0, peak_active=0)
+        self.forwarding = dict(accepted=0, pending=0, active=0, peak_active=0,
+                               setup_failed=0, client_resets=0, io_errors=0)
         self.recent_flows = []
         self._failure_counts = {}
         self._last_probe_state = {}
@@ -487,8 +488,14 @@ class Gateway:
                     self.forwarding["active"] -= 1
                 elif accepted_at is not None:
                     self.forwarding["pending"] -= 1
-                if not connected or "error" in flow:
-                    self.forwarding["failed"] += 1
+                # A client can reset after consuming the HTTP status line. We
+                # cannot infer application success or failure from a socket close.
+                if not connected:
+                    self.forwarding["setup_failed"] += 1
+                elif flow.get("error") == "ConnectionResetError" and flow["stage"] in ("读取客户端", "写入客户端"):
+                    self.forwarding["client_resets"] += 1
+                elif "error" in flow:
+                    self.forwarding["io_errors"] += 1
                 self.recent_flows.append(flow)
                 del self.recent_flows[:-32]
 
@@ -571,7 +578,7 @@ class Gateway:
                 conn.close()
                 with self._lock:
                     self.forwarding["pending"] -= 1
-                    self.forwarding["failed"] += 1
+                    self.forwarding["setup_failed"] += 1
                 self.log("无法创建转发线程：" + str(exc))
                 stop.wait(.1)
 
