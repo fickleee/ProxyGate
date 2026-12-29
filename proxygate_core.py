@@ -15,7 +15,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "2.1.14"
+VERSION = "2.1.15"
+STATE_HEARTBEAT = 5.0
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
 IDLE_TIMEOUT = 600
@@ -116,7 +117,13 @@ class Gateway:
         self._lock = threading.RLock()
         self._probe_lock = threading.Lock()
         self._life_lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self.cfg = {}
+        self._cfg_stat = None
+        self._last_ui_sig = None
+        self._last_state_write_at = 0.0
+        self._last_legacy_doc = None
+        self._last_legacy_picked = None
         self.results = {}
         self.picked = None
         self.confirmation = None
@@ -160,8 +167,13 @@ class Gateway:
 
     def load_config(self):
         with self._lock:
+            st = self.config_path.stat()
+            stat_key = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if self.cfg and self._cfg_stat == stat_key:
+                return copy.deepcopy(self.cfg)
             cfg = validate_config(json.loads(self.config_path.read_text(encoding="utf-8")))
             self.cfg = cfg
+            self._cfg_stat = stat_key
             return copy.deepcopy(cfg)
 
     def save_config(self, cfg):
@@ -171,6 +183,7 @@ class Gateway:
                                                cfg["shadow_port"] != self.cfg["shadow_port"]):
                 raise ValueError("请先停止网关，再修改监听端口")
             atomic_json(self.config_path, cfg)
+            self._cfg_stat = None
             self.cfg = cfg
             if self.picked:
                 entry = next((b for b in cfg["backends"] if b["port"] == self.picked[0]), None)
@@ -257,7 +270,12 @@ class Gateway:
                 sock.close()
 
     def discover_ports(self):
-        if time.monotonic() - self._discovered_at < 30:
+        healthy_picked = bool(
+            self.picked and not self.grace_until and not self.confirmation
+            and self.results.get("%s:%d" % (self.picked[1], self.picked[0]), (0, False))[1]
+        )
+        ttl = 60 if healthy_picked else 30
+        if time.monotonic() - self._discovered_at < ttl:
             return self._discovered
         ports = set()
         try:
@@ -637,10 +655,14 @@ class Gateway:
                 if time.monotonic() >= next_check and not stop.is_set():
                     self.check_paths()
                     next_check = time.monotonic() + (10 if any(not r["reachable"] for r in self.paths.values()) else 60)
-                self.write_state()
+                self.write_state(min_interval=STATE_HEARTBEAT)
             except Exception as exc:
                 self.error = str(exc)
                 self.log("检查失败：" + str(exc))
+                try:
+                    self.write_state()
+                except OSError:
+                    pass
 
     def start(self):
         with self._life_lock:
@@ -709,10 +731,35 @@ class Gateway:
                                      "consecutive_failures": self._failure_counts.get(int(k.rsplit(":", 1)[1]), 0)}
                                 for k, v in self.results.items()}}
 
-    def write_state(self):
-        st = self.status()
-        atomic_json(self.state_path, st)
-        if self.legacy_dir:
-            picked = "%s:%d" % (st["picked_name"], st["picked"]) if st["picked"] else "none"
-            atomic_json(self.legacy_dir / "state.json", {"picked": picked, "auto": not st["preferred_port"], "backends": st["results"]})
-            (self.legacy_dir / "state").write_text(picked, encoding="utf-8")
+    @staticmethod
+    def _ui_signature(st):
+        return (
+            st["running"], st["picked"], st["picked_name"], st["preferred_port"],
+            st["auto_discover"], st["shadow_active"], st["confirmation"],
+            st["degraded"], st["error"], st["paths"], st["results"],
+            st["backends"], st["logs"],
+        )
+
+    def write_state(self, min_interval=0.0):
+        with self._write_lock:
+            now = time.monotonic()
+            st = self.status()
+            sig = self._ui_signature(st)
+            if (min_interval > 0 and self._last_ui_sig == sig
+                    and (now - self._last_state_write_at) < min_interval
+                    and self.state_path.exists()):
+                return
+            atomic_json(self.state_path, st)
+            self._last_ui_sig = sig
+            self._last_state_write_at = time.monotonic()
+            if self.legacy_dir:
+                picked = "%s:%d" % (st["picked_name"], st["picked"]) if st["picked"] else "none"
+                legacy_doc = {"picked": picked, "auto": not st["preferred_port"], "backends": st["results"]}
+                legacy_json = self.legacy_dir / "state.json"
+                if legacy_doc != self._last_legacy_doc or not legacy_json.exists():
+                    atomic_json(legacy_json, legacy_doc)
+                    self._last_legacy_doc = copy.deepcopy(legacy_doc)
+                legacy_txt = self.legacy_dir / "state"
+                if picked != self._last_legacy_picked or not legacy_txt.exists():
+                    legacy_txt.write_text(picked, encoding="utf-8")
+                    self._last_legacy_picked = picked

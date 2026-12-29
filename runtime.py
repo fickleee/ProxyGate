@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from proxygate_core import Gateway, VERSION, atomic_json, validate_config
+from proxygate_core import Gateway, STATE_HEARTBEAT, VERSION, atomic_json, validate_config
 
 IS_MAC = platform.system() == "Darwin"
 IS_WIN = platform.system() == "Windows"
@@ -149,13 +149,44 @@ def process_exists(pid):
         return False
 
 
+_status_cache_lock = threading.Lock()
+_status_cache = {"state_key": None, "ctrl_key": None, "state": None, "control": None, "pid_key": None, "pid_ok_until": 0.0}
+
+
 def read_status():
     try:
-        st = json.loads(STATE.read_text(encoding="utf-8"))
-        control = json.loads(CONTROL.read_text(encoding="utf-8"))
+        st_stat = STATE.stat()
+        ct_stat = CONTROL.stat()
+        state_key = (str(STATE), st_stat.st_ino, st_stat.st_mtime_ns, st_stat.st_size)
+        ctrl_key = (str(CONTROL), ct_stat.st_ino, ct_stat.st_mtime_ns, ct_stat.st_size)
+        with _status_cache_lock:
+            st = _status_cache["state"] if _status_cache["state_key"] == state_key else None
+            control = _status_cache["control"] if _status_cache["ctrl_key"] == ctrl_key else None
+        if st is None:
+            st = json.loads(STATE.read_text(encoding="utf-8"))
+        if control is None:
+            control = json.loads(CONTROL.read_text(encoding="utf-8"))
+        with _status_cache_lock:
+            _status_cache["state_key"] = state_key
+            _status_cache["state"] = st
+            _status_cache["ctrl_key"] = ctrl_key
+            _status_cache["control"] = control
+            pid_identity = (ctrl_key, control["instance"], int(control["pid"]))
+            cached_alive = (_status_cache["pid_key"] == pid_identity
+                            and time.monotonic() < _status_cache["pid_ok_until"])
         if st.get("instance") == control["instance"] and time.time() - st["updated_at"] < 30:
-            if process_exists(int(control["pid"])):
-                return st
+            if cached_alive:
+                return copy.deepcopy(st)
+            if process_exists(pid_identity[2]):
+                checked_at = time.monotonic()
+                with _status_cache_lock:
+                    if _status_cache["ctrl_key"] == ctrl_key:
+                        _status_cache["pid_key"] = pid_identity
+                        _status_cache["pid_ok_until"] = checked_at + 4.0
+                return copy.deepcopy(st)
+            with _status_cache_lock:
+                if _status_cache["pid_key"] == pid_identity:
+                    _status_cache["pid_ok_until"] = 0.0
     except (OSError, ValueError, KeyError):
         pass
     return None
@@ -195,7 +226,17 @@ def run_engine():
     gate.write_state()
     try:
         while True:
-            for path in list(COMMANDS.glob("*.request"))[:32]:
+            requests, responses = [], []
+            try:
+                with os.scandir(COMMANDS) as entries:
+                    for entry in entries:
+                        if entry.name.endswith(".request"):
+                            requests.append(Path(entry.path))
+                        elif entry.name.endswith(".response"):
+                            responses.append(entry)
+            except OSError:
+                pass
+            for path in requests[:32]:
                 try:
                     req = json.loads(path.read_text(encoding="utf-8"))
                     if req.get("instance") != instance:
@@ -223,10 +264,17 @@ def run_engine():
                     path.unlink(missing_ok=True)
                 atomic_json(path.with_suffix(".response"), result)
             # Remove responses abandoned by a closed GUI.
-            for path in COMMANDS.glob("*.response"):
-                if time.time() - path.stat().st_mtime > 120:
-                    path.unlink(missing_ok=True)
-            gate.write_state()
+            now_wall = time.time()
+            for entry in responses:
+                try:
+                    if now_wall - entry.stat().st_mtime > 120:
+                        Path(entry.path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            try:
+                gate.write_state(min_interval=STATE_HEARTBEAT)
+            except OSError:
+                pass
             time.sleep(.3)
     except KeyboardInterrupt:
         return 0

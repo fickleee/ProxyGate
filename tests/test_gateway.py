@@ -331,5 +331,82 @@ class GatewayTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         self.assertEqual(seen,[1,0])
 
+    def test_write_state_coalesces_idle_heartbeats_but_flushes_changes_immediately(self):
+        legacy = self.root / "legacy"
+        legacy.mkdir()
+        gate = Gateway(self.root / "config.json", self.root / "coalesced.json", self.root / "log", legacy_dir=legacy)
+        gate.write_state()
+        st_path = self.root / "coalesced.json"
+        leg_json = legacy / "state.json"
+        leg_txt = legacy / "state"
+        first_mtime = st_path.stat().st_mtime_ns
+        leg_json_mtime = leg_json.stat().st_mtime_ns
+        leg_txt_mtime = leg_txt.stat().st_mtime_ns
+
+        time.sleep(0.02)
+        # Idle heartbeat within min_interval must skip rewriting status.json and legacy files
+        gate.write_state(min_interval=5.0)
+        self.assertEqual(st_path.stat().st_mtime_ns, first_mtime)
+        self.assertEqual(leg_json.stat().st_mtime_ns, leg_json_mtime)
+        self.assertEqual(leg_txt.stat().st_mtime_ns, leg_txt_mtime)
+
+        # Any observable UI/log/route change must flush immediately even with min_interval=5.0
+        time.sleep(0.02)
+        gate.log("状态变更立即落盘")
+        gate.write_state(min_interval=5.0)
+        second_mtime = st_path.stat().st_mtime_ns
+        self.assertGreater(second_mtime, first_mtime)
+        # Legacy files did not change picked/results, so they remain untouched
+        self.assertEqual(leg_json.stat().st_mtime_ns, leg_json_mtime)
+        self.assertEqual(leg_txt.stat().st_mtime_ns, leg_txt_mtime)
+
+        # Once min_interval elapses, heartbeat refreshes status.json even when UI state is unchanged
+        gate._last_state_write_at -= 6.0
+        time.sleep(0.02)
+        gate.write_state(min_interval=5.0)
+        self.assertGreater(st_path.stat().st_mtime_ns, second_mtime)
+        self.assertEqual(leg_json.stat().st_mtime_ns, leg_json_mtime)
+
+        # _health thread must survive repeated transient OSError on write_state
+        stop = threading.Event()
+        from unittest.mock import patch
+        calls = []
+        def stop_on_second(_):
+            calls.append(1)
+            return len(calls) > 1
+        with patch.object(stop, "wait", side_effect=stop_on_second), \
+             patch.object(gate, "_shadow_update", side_effect=PermissionError("locked")), \
+             patch.object(gate, "write_state", side_effect=PermissionError("still locked")):
+            gate._health(stop)
+        self.assertEqual(len(calls), 2)
+
+    def test_read_status_caches_unchanged_files_and_throttles_pid_checks(self):
+        import runtime
+        from unittest.mock import patch
+        state, control = self.root / "cached-state.json", self.root / "cached-control.json"
+        atomic_json(state, {"instance": "live", "updated_at": time.time(), "running": True})
+        atomic_json(control, {"instance": "live", "pid": 4242})
+        with patch.object(runtime, "STATE", state), \
+             patch.object(runtime, "CONTROL", control), \
+             patch.object(runtime, "process_exists", return_value=True) as check_pid:
+            first = runtime.read_status()
+            second = runtime.read_status()
+            self.assertTrue(first["running"])
+            self.assertEqual(first, second)
+            self.assertEqual(check_pid.call_count, 1)
+
+            # Heartbeat updating STATE for the SAME control instance reuses remaining PID TTL
+            time.sleep(0.02)
+            atomic_json(state, {"instance": "live", "updated_at": time.time(), "running": True, "picked": 7892})
+            third = runtime.read_status()
+            self.assertEqual(third["picked"], 7892)
+            self.assertEqual(check_pid.call_count, 1)
+
+            # Expiring PID TTL forces a fresh process_exists check
+            with runtime._status_cache_lock:
+                runtime._status_cache["pid_ok_until"] = 0.0
+            runtime.read_status()
+            self.assertEqual(check_pid.call_count, 2)
+
 
 if __name__=='__main__':unittest.main(verbosity=2)
