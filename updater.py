@@ -225,7 +225,7 @@ def check_for_updates():
 
 def _macos_agents_bound_elsewhere(app_path, home_dir=None):
     agents_dir = (Path(home_dir) if home_dir else Path.home()) / "Library/LaunchAgents"
-    expected_exe = str(app_path / "Contents/MacOS/ProxyGate")
+    expected_exe = (app_path / "Contents/MacOS/ProxyGate").resolve()
     for label in ("com.zihan.proxy-gate", "com.zihan.proxygate", "com.zihan.chatgpt-proxybridge"):
         plist_path = agents_dir / (label + ".plist")
         if not plist_path.exists():
@@ -233,9 +233,11 @@ def _macos_agents_bound_elsewhere(app_path, home_dir=None):
         try:
             doc = plistlib.loads(plist_path.read_bytes())
             args = doc.get("ProgramArguments") if isinstance(doc, dict) else None
-            if isinstance(args, list) and args and str(args[0]).endswith("/Contents/MacOS/ProxyGate"):
-                if str(Path(args[0]).resolve()) != expected_exe and Path(args[0]).exists():
-                    return Path(args[0]).parents[2]
+            if isinstance(args, list) and args:
+                candidate = Path(str(args[0]))
+                if candidate.as_posix().endswith("/Contents/MacOS/ProxyGate") and candidate.exists():
+                    if candidate.resolve() != expected_exe:
+                        return candidate.resolve().parents[2]
         except Exception:
             continue
     return None
