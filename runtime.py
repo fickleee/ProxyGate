@@ -251,8 +251,22 @@ def spawn_engine():
     if IS_MAC and not os.environ.get("PROXYGATE_DATA_DIR"):
         import plistlib
         plist = Path.home() / "Library/LaunchAgents/com.zihan.proxy-gate.plist"
-        if plist.exists() and "--engine" in plistlib.loads(plist.read_bytes()).get("ProgramArguments", []):
-            subprocess.run(["launchctl", "kickstart", "gui/%d/com.zihan.proxy-gate" % os.getuid()], capture_output=True, timeout=8)
+        managed_service = False
+        if plist.exists():
+            try:
+                doc = plistlib.loads(plist.read_bytes())
+                if not isinstance(doc, dict) or not isinstance(doc.get("ProgramArguments"), list):
+                    return {"ok": False, "msg": "读取后台网关服务配置失败"}
+                managed_service = "--engine" in doc["ProgramArguments"]
+            except Exception:
+                return {"ok": False, "msg": "读取后台网关服务配置失败"}
+        if managed_service:
+            try:
+                proc = subprocess.run(["launchctl", "kickstart", "gui/%d/com.zihan.proxy-gate" % os.getuid()], capture_output=True, text=True, timeout=8)
+            except subprocess.SubprocessError:
+                return {"ok": False, "msg": "后台网关正在退避重启，请稍后刷新"}
+            if proc.returncode != 0:
+                return {"ok": False, "msg": "后台网关服务未能拉起，请检查系统登录项"}
         else:
             with LOG.open("ab") as log:
                 subprocess.Popen(launch_command() + ["--engine"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)

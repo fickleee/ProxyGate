@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "2.1.12"
+VERSION = "2.1.13"
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
 IDLE_TIMEOUT = 600

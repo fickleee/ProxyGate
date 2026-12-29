@@ -292,3 +292,69 @@ class PurgeTunRouteTests(unittest.TestCase):
             killed.write_text("", encoding="utf-8")
             subprocess.run(["/bin/sh", "-c", cmd], env=env, check=True)
             self.assertIn("clash-verge-service", killed.read_text(encoding="utf-8"))
+
+
+class EngineSpawnResilienceTests(unittest.TestCase):
+    def test_spawn_engine_handles_launchctl_kickstart_timeout_gracefully(self):
+        import os
+        import subprocess
+        import runtime
+        from proxygate_app import safe_spawn_engine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            agents = fake_home / "Library/LaunchAgents"
+            agents.mkdir(parents=True)
+            (agents / "com.zihan.proxy-gate.plist").write_bytes(plistlib.dumps({
+                "Label": "com.zihan.proxy-gate",
+                "ProgramArguments": ["/Applications/ProxyGate.app/Contents/MacOS/ProxyGate", "--engine"],
+            }))
+            fake_sock = Mock()
+            fake_sock.connect_ex.return_value = 1
+
+            with patch.object(runtime, "IS_MAC", True), \
+                 patch("os.getuid", create=True, return_value=501), \
+                 patch.dict(os.environ, {}, clear=False), \
+                 patch.object(runtime, "read_status", return_value=None), \
+                 patch.object(runtime, "ensure_data", return_value={"listen_port": 7890}), \
+                 patch("socket.socket", return_value=fake_sock), \
+                 patch.object(Path, "home", return_value=fake_home), \
+                 patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["launchctl"], timeout=8)):
+                os.environ.pop("PROXYGATE_DATA_DIR", None)
+                res = runtime.spawn_engine()
+
+            self.assertFalse(res["ok"])
+            self.assertIn("退避重启", res["msg"])
+
+            with patch.object(runtime, "IS_MAC", True), \
+                 patch("os.getuid", create=True, return_value=501), \
+                 patch.dict(os.environ, {}, clear=False), \
+                 patch.object(runtime, "read_status", return_value=None), \
+                 patch.object(runtime, "ensure_data", return_value={"listen_port": 7890}), \
+                 patch("socket.socket", return_value=fake_sock), \
+                 patch.object(Path, "home", return_value=fake_home), \
+                 patch("subprocess.run", return_value=subprocess.CompletedProcess(["launchctl"], 113, "", "Could not find service")):
+                os.environ.pop("PROXYGATE_DATA_DIR", None)
+                bad_res = runtime.spawn_engine()
+
+            self.assertFalse(bad_res["ok"])
+            self.assertIn("未能拉起", bad_res["msg"])
+
+            for bad_payload in (b"not-a-plist", b"<?xml version='1.0'?><plist>", plistlib.dumps({"ProgramArguments": "invalid"})):
+                (agents / "com.zihan.proxy-gate.plist").write_bytes(bad_payload)
+                with patch.object(runtime, "IS_MAC", True), \
+                     patch.dict(os.environ, {}, clear=False), \
+                     patch.object(runtime, "read_status", return_value=None), \
+                     patch.object(runtime, "ensure_data", return_value={"listen_port": 7890}), \
+                     patch("socket.socket", return_value=fake_sock), \
+                     patch.object(Path, "home", return_value=fake_home), \
+                     patch("subprocess.Popen") as popen:
+                    os.environ.pop("PROXYGATE_DATA_DIR", None)
+                    corrupt_res = runtime.spawn_engine()
+                    popen.assert_not_called()
+                self.assertFalse(corrupt_res["ok"])
+
+            log_file = fake_home / "nested/gateway.log"
+            err_res = safe_spawn_engine(spawn_fn=Mock(side_effect=ValueError("bad config")), log_path=log_file)
+            self.assertFalse(err_res["ok"])
+            self.assertIn("bad config", log_file.read_text(encoding="utf-8"))

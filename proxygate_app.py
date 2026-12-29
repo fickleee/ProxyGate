@@ -395,6 +395,29 @@ def show_window(*args):
     if _window:
         _window.show()
         _window.restore()
+        if IS_MAC:
+            import AppKit
+            from PyObjCTools import AppHelper
+            def activate_mac():
+                app = AppKit.NSApplication.sharedApplication()
+                app.unhide_(None)
+                if hasattr(app, "activate"):
+                    app.activate()
+            AppHelper.callAfter(activate_mac)
+
+
+def safe_spawn_engine(spawn_fn=spawn_engine, log_path=None):
+    try:
+        return spawn_fn()
+    except Exception as exc:
+        target = LOG if log_path is None else Path(log_path)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a", encoding="utf-8") as log:
+                log.write("后台拉起网关失败：%s\n" % exc)
+        except Exception:
+            pass
+        return {"ok": False, "msg": str(exc)}
 
 
 def watch_tray(update):
@@ -627,9 +650,6 @@ def main():
                     show_window()
                 time.sleep(.4)
         threading.Thread(target=watch_reopen, daemon=True).start()
-        spawn_engine()
-        if smoke_report:
-            threading.Thread(target=collect_native_smoke,args=(api,smoke_report),daemon=True).start()
         if IS_MAC:
             import AppKit
             import objc
@@ -687,8 +707,15 @@ def main():
                 _tray = (item, handler, delegate)
                 tray_ready.set()
                 threading.Thread(target=watch_tray, args=(lambda color, title, latency: AppHelper.callAfter(apply_status, color, title, latency),), daemon=True).start()
+            _window.events.shown.wait(10)
             AppHelper.callAfter(create_tray)
+            safe_spawn_engine()
+            if smoke_report:
+                threading.Thread(target=collect_native_smoke,args=(api,smoke_report),daemon=True).start()
         else:
+            safe_spawn_engine()
+            if smoke_report:
+                threading.Thread(target=collect_native_smoke,args=(api,smoke_report),daemon=True).start()
             import pystray
             from PIL import Image
             from tray_windows import TrayImages
