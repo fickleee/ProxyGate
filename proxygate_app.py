@@ -14,6 +14,7 @@ from proxygate_core import VERSION, atomic_json, validate_config, valid_port
 from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
                      spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service)
+from updater import check_for_updates, install_update
 
 _window = None
 _tray = None
@@ -368,6 +369,12 @@ class Api:
             os.startfile(DATA_DIR)
         return {"ok": True}
 
+    def checkUpdate(self):
+        return check_for_updates()
+
+    def applyUpdate(self):
+        return install_update(self.quitApp)
+
     def quitApp(self):
         global _quitting
         _quitting = True
@@ -449,6 +456,10 @@ def collect_native_smoke(api, report):
         wait_js("document.getElementById('exit').textContent === 'Smoke proxy'")
         assert _window.evaluate_js("document.title") == "ProxyGate"
         assert _window.evaluate_js("document.getElementById('version') === null")
+        assert _window.evaluate_js("Boolean(document.getElementById('check-update')) && "
+                                   "Boolean(document.getElementById('apply-update')) && "
+                                   "typeof window.pywebview.api.checkUpdate === 'function' && "
+                                   "typeof window.pywebview.api.applyUpdate === 'function'")
         wait_js("Boolean(document.querySelector('[data-action=select]:not(:disabled)'))")
         _window.evaluate_js("document.querySelector('[data-action=select]:not(:disabled)').click()")
         wait_js("document.getElementById('mode').textContent.startsWith('手动优先')")
