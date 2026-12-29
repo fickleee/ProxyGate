@@ -65,6 +65,63 @@ def system_summary():
         return "系统代理状态暂时无法读取"
 
 
+_CLASH_TUN_HOSTS = frozenset({"198.18.0.1", "198.18.0.1/32"})
+
+
+def _is_198_18_prefix(dest):
+    return dest == "198.18" or dest.startswith("198.18.") or dest.startswith("198.18/")
+
+
+def classify_tun_routes(netstat_output):
+    """Separate Clash Fake-IP TUN routes (198.18.0.1) from other VPN utun routes (e.g. aTrust)."""
+    clash_routes = 0
+    other_routes = 0
+    for line in (netstat_output or "").splitlines():
+        cols = line.split()
+        if len(cols) < 3 or cols[0] in ("Routing", "Internet:", "Destination"):
+            continue
+        dest, gateway = cols[0], cols[1]
+        if gateway == "198.18.0.1" or dest in _CLASH_TUN_HOSTS:
+            clash_routes += 1
+        elif _is_198_18_prefix(dest):
+            other_routes += 1
+    return clash_routes, other_routes
+
+
+def format_purge_tun_message(netstat_output, sysproxy_restored=True):
+    clash_left, other_left = classify_tun_routes(netstat_output)
+    recovery = "DNS 与系统代理已恢复" if sysproxy_restored else "DNS 已刷新"
+    extra = "（另有 %d 条其他 VPN 路由，不影响代理）" % other_left if other_left > 0 else ""
+    if clash_left == 0:
+        return "TUN 残余已清理干净，%s%s" % (recovery, extra)
+    suffix = "；另有 %d 条其他 VPN 路由" % other_left if other_left > 0 else ""
+    return "已执行清理，仍剩 %d 条 Clash TUN 路由（请先关掉 Clash TUN 开关或重启电脑%s）" % (clash_left, suffix)
+
+
+def build_purge_tun_fallback_cmd():
+    return (
+        'pgrep -f "Mihomo Party" >/dev/null 2>&1; '
+        'if [ $? -eq 1 ]; then pkill -9 -f "party.mihomo.helper" 2>/dev/null || true; fi; '
+        'pgrep -x "clash-verge" >/dev/null 2>&1; '
+        'if [ $? -eq 1 ]; then pkill -9 -f "clash-verge-service" 2>/dev/null || true; fi; '
+        'rt_out="$(netstat -rn -f inet)" || exit 1; '
+        'printf "%s\\n" "$rt_out" | awk \'NF >= 4 && $1 != "Routing" && $1 != "Internet:" && $1 != "Destination" { '
+        'dest = $1; gw = $2; flags = $3; netif = $4; '
+        'if (gw == "198.18.0.1" || dest == "198.18.0.1" || dest == "198.18.0.1/32") { '
+        'kind = (index(flags, "H") > 0) ? "-host" : "-net"; '
+        'scoped = (index(flags, "I") > 0) ? netif : "-"; print kind, dest, scoped } }\' | '
+        'while read -r kind dest scoped; do '
+        '[ -n "$dest" ] || continue; '
+        'if [ "$scoped" != "-" ]; then '
+        'route -n delete "$kind" "$dest" -ifscope "$scoped" 198.18.0.1 >/dev/null 2>&1 || '
+        'route -n delete "$kind" "$dest" -ifscope "$scoped" >/dev/null 2>&1 || true; '
+        'else '
+        'route -n delete "$kind" "$dest" 198.18.0.1 >/dev/null 2>&1 || '
+        'route -n delete "$kind" "$dest" >/dev/null 2>&1 || true; fi; done; '
+        'dscacheutil -flushcache && (killall -HUP mDNSResponder 2>/dev/null || true)'
+    )
+
+
 class WindowsCallbacks(dict):
     """pywebview 6.2.1 registers every evaluate_js call, including bridge
     replies. Only async callbacks receive a completion that removes the ID.
@@ -196,14 +253,7 @@ class Api:
             if purge_script.exists():
                 shell_cmd = "/bin/bash " + shlex.quote(str(purge_script))
             else:
-                shell_cmd = (
-                    'for pat in "party.mihomo.helper" "clash-verge-service"; do '
-                    'pkill -9 -f "$pat" 2>/dev/null || true; done; '
-                    'for net in 1 2/7 4/6 8/5 16/4 32/3 64/2 128.0/1 198.18.0.1; do '
-                    'route -n delete -net "$net" 198.18.0.1 2>/dev/null || true; done; '
-                    'dscacheutil -flushcache 2>/dev/null || true; '
-                    'killall -HUP mDNSResponder 2>/dev/null || true'
-                )
+                shell_cmd = build_purge_tun_fallback_cmd()
             applescript = 'do shell script "%s" with administrator privileges' % (
                 shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
             )
@@ -219,18 +269,30 @@ class Api:
                     return {"ok": True, "msg": "已取消清理"}
                 return {"ok": False, "msg": "清理失败：" + (err[:120] or "未获得管理员权限")}
             guard_script = Path.home() / ".proxy-gate" / "sysproxy_guard.sh"
+            sysproxy_restored = False
             if guard_script.exists():
-                subprocess.run(["/bin/bash", str(guard_script)], capture_output=True, timeout=15)
-            routes = subprocess.run(
+                guard_proc = subprocess.run(["/bin/bash", str(guard_script)], capture_output=True, text=True, timeout=15)
+                if guard_proc.returncode != 0:
+                    detail = (guard_proc.stderr or guard_proc.stdout or "").strip()[:80]
+                    return {"ok": False, "msg": "TUN 已清理，但系统代理恢复脚本失败" + ("：" + detail if detail else "")}
+                st = read_status()
+                if st and st.get("running") and st.get("picked"):
+                    proxy_proc = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=3)
+                    import re
+                    enabled = re.search(r"HTTPSEnable\s*:\s*1", proxy_proc.stdout or "")
+                    port = re.search(r"HTTPSPort\s*:\s*(\d+)", proxy_proc.stdout or "")
+                    sysproxy_restored = bool(proxy_proc.returncode == 0 and enabled and port and int(port[1]) == st["listen_port"])
+                else:
+                    sysproxy_restored = True
+            routes_proc = subprocess.run(
                 ["netstat", "-rn", "-f", "inet"],
                 capture_output=True,
                 text=True,
                 timeout=5,
-            ).stdout
-            left = sum(1 for line in routes.splitlines() if "198.18" in line)
-            if left == 0:
-                return {"ok": True, "msg": "TUN 残余已清理干净，DNS 与系统代理已恢复"}
-            return {"ok": True, "msg": "已执行清理，仍剩 %d 条 198.18 路由（请先关掉 Clash TUN 开关或重启电脑）" % left}
+            )
+            if routes_proc.returncode != 0 or not routes_proc.stdout.strip():
+                return {"ok": False, "msg": "清理已执行，但无法读取路由表核验残留状态"}
+            return {"ok": True, "msg": format_purge_tun_message(routes_proc.stdout, sysproxy_restored=sysproxy_restored)}
         except Exception as exc:
             return {"ok": False, "msg": str(exc)}
 

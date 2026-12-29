@@ -161,3 +161,134 @@ class MacRegistrationTests(unittest.TestCase):
         self.assertEqual((app / "Contents/MacOS/ProxyGate").read_bytes(), b"old")
         self.assertEqual(commands, [])
         self.assertFalse((data / "backups").exists())
+
+
+class PurgeTunRouteTests(unittest.TestCase):
+    def test_separates_clash_tun_from_other_vpn_routes(self):
+        from proxygate_app import classify_tun_routes, format_purge_tun_message
+        atrust_only = (
+            "Routing tables\n\nInternet:\n"
+            "Destination        Gateway            Flags               Netif Expire\n"
+            "default            192.168.0.1        UGScg                 en0\n"
+            "119.198.18/24      192.168.0.1        UGSc                  en0\n"
+            "198.18.0.2/31      link#0             UGc                 utun7\n"
+            "198.18/16          link#0             UGc                 utun7\n"
+        )
+        self.assertEqual(classify_tun_routes(atrust_only), (0, 2))
+        msg = format_purge_tun_message(atrust_only, sysproxy_restored=True)
+        self.assertIn("DNS 与系统代理已恢复", msg)
+        self.assertIn("2 条其他 VPN 路由", msg)
+        self.assertNotIn("仍剩", msg)
+
+        no_guard_msg = format_purge_tun_message("default 192.168.0.1 UGScg en0\n", sysproxy_restored=False)
+        self.assertEqual(no_guard_msg, "TUN 残余已清理干净，DNS 已刷新")
+
+        mixed = atrust_only + (
+            "1                  198.18.0.1         UGSc                utun4\n"
+            "198.18.0.1         198.18.0.1         UH                  utun4\n"
+        )
+        self.assertEqual(classify_tun_routes(mixed), (2, 2))
+        mixed_msg = format_purge_tun_message(mixed)
+        self.assertIn("仍剩 2 条 Clash TUN 路由", mixed_msg)
+        self.assertIn("另有 2 条其他 VPN 路由", mixed_msg)
+
+    def test_purge_tun_reports_netstat_or_guard_failure(self):
+        import proxygate_app as app
+        api = app.Api()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            guard = home / ".proxy-gate" / "sysproxy_guard.sh"
+            guard.parent.mkdir(parents=True)
+            guard.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            with patch.object(app, "IS_MAC", True), patch("proxygate_app.Path.home", return_value=home):
+                # 1) sysproxy_guard failure is not reported as restored
+                with patch("proxygate_app.subprocess.run", side_effect=[
+                    Mock(returncode=0, stdout="", stderr=""),
+                    Mock(returncode=1, stdout="", stderr="guard error"),
+                ]):
+                    res = api.purgeTun()
+                self.assertFalse(res["ok"])
+                self.assertIn("系统代理恢复脚本失败", res["msg"])
+
+                # 2) empty/failed netstat is not reported as 0 routes remaining
+                guard.unlink()
+                with patch("proxygate_app.subprocess.run", side_effect=[
+                    Mock(returncode=0, stdout="", stderr=""),
+                    Mock(returncode=1, stdout="", stderr="netstat failed"),
+                ]):
+                    res2 = api.purgeTun()
+                self.assertFalse(res2["ok"])
+                self.assertIn("无法读取路由表", res2["msg"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "POSIX shell fallback execution")
+    def test_fallback_command_preserves_live_clash_and_only_deletes_198_18_0_1_routes(self):
+        import os
+        import subprocess
+        from proxygate_app import build_purge_tun_fallback_cmd
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            killed = root / "killed.log"
+            deleted = root / "deleted.log"
+            clash_running_flag = root / "clash_gui_running"
+            clash_running_flag.write_text("1", encoding="utf-8")
+
+            def stub(name, body):
+                p = bin_dir / name
+                p.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+                p.chmod(0o755)
+
+            stub("pkill", f'echo "$@" >> "{killed}"')
+            pgrep_error_flag = root / "pgrep_err"
+            stub("pgrep", (
+                f'if [ -f "{pgrep_error_flag}" ]; then exit 3; fi\n'
+                f'if [ "$1" = "-x" ] && [ "$2" = "clash-verge" ] && [ -f "{clash_running_flag}" ]; then exit 0; fi\n'
+                'exit 1'
+            ))
+            stub("netstat", (
+                'cat <<\'NET\'\n'
+                'Routing tables\n\nInternet:\n'
+                'Destination        Gateway            Flags               Netif Expire\n'
+                'default            192.168.0.1        UGScg                 en0\n'
+                '128.0/1            10.8.0.1           UGSc                utun9\n'
+                '128.0/1            198.18.0.1         UGScI               utun4\n'
+                '198.18.0.2/31      link#0             UGc                 utun7\n'
+                '1                  198.18.0.1         UGSc                utun4\n'
+                '198.18.0.1         198.18.0.1         UH                  utun4\n'
+                'NET'
+            ))
+            stub("route", f'echo "$@" >> "{deleted}"')
+            stub("dscacheutil", "exit 0")
+            stub("killall", "exit 0")
+
+            cmd = build_purge_tun_fallback_cmd()
+            env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin"}
+            subprocess.run(["/bin/sh", "-c", cmd], env=env, check=True)
+
+            # Even when stale 198.18.0.1 routes exist after turning off TUN, live Clash GUI service is NOT killed
+            kill_log = killed.read_text(encoding="utf-8") if killed.exists() else ""
+            self.assertIn("party.mihomo.helper", kill_log)
+            self.assertNotIn("clash-verge-service", kill_log)
+
+            # Scoped (I flag) route uses -ifscope utun4; unscoped net uses -net; UH uses -host
+            del_log = deleted.read_text(encoding="utf-8")
+            self.assertIn("-n delete -net 128.0/1 -ifscope utun4 198.18.0.1", del_log)
+            self.assertIn("-n delete -net 1 198.18.0.1", del_log)
+            self.assertIn("-n delete -host 198.18.0.1 198.18.0.1", del_log)
+            self.assertNotIn("utun9", del_log)
+            self.assertNotIn("198.18.0.2/31", del_log)
+
+            # pgrep error code (e.g. 3) must NOT kill helpers
+            clash_running_flag.unlink()
+            pgrep_error_flag.write_text("1", encoding="utf-8")
+            killed.write_text("", encoding="utf-8")
+            subprocess.run(["/bin/sh", "-c", cmd], env=env, check=True)
+            self.assertEqual(killed.read_text(encoding="utf-8"), "")
+
+            # Once Clash GUI exits (pgrep returns 1), orphan clash-verge-service IS killed
+            pgrep_error_flag.unlink()
+            killed.write_text("", encoding="utf-8")
+            subprocess.run(["/bin/sh", "-c", cmd], env=env, check=True)
+            self.assertIn("clash-verge-service", killed.read_text(encoding="utf-8"))
