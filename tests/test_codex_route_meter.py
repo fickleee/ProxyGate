@@ -55,6 +55,14 @@ class RouteSamplerTests(unittest.TestCase):
         self.assertEqual(self.frame(connection(51113, 7, 8)), (7, 8))
         self.assertEqual(self.frame(connection(51113, 2, 9)), (2, 9))
 
+    def test_resume_from_verified_idle_preserves_first_payload(self):
+        self.sampler = Sampler(25809, PORT, from_idle=True)
+        self.assertIsNone(self.sampler.feed(HEADER))
+        self.assertEqual(self.frame(connection(51113, 100, 200)), (100, 200))
+        self.assertEqual(self.frame(connection(51113, 100, 250)), (0, 50))
+        self.assertIsNone(self.frame(listen=False))
+        self.assertEqual(self.frame(connection(51113, 300, 300)), (0, 0))
+
     def test_only_target_process_and_inbound_loopback_tcp(self):
         self.assertEqual(self.frame(), (0, 0))
         self.assertEqual(self.frame(

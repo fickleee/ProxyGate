@@ -8,6 +8,7 @@ import re
 import select
 import signal
 import sqlite3
+import struct
 import subprocess
 import time
 from contextlib import closing
@@ -38,10 +39,11 @@ def route_pid():
 
 class Sampler:
     """Count a connection once on the listener side, never the outbound hop."""
-    def __init__(self, pid, port):
+    def __init__(self, pid, port, from_idle=False):
         self.pid = pid
         self.prefix = f"tcp4 127.0.0.1:{port}<->"
-        self.previous = None
+        self.previous = {} if from_idle else None
+        self.first_header = True
         self.owner = self.listening = False
         self.current = {}
 
@@ -49,6 +51,9 @@ class Sampler:
         row = line.strip().split(",")
         label = row[0]
         if row[:3] == ["", "bytes_in", "bytes_out"]:
+            if self.first_header:
+                self.first_header = False
+                return None
             result = None
             if self.listening:
                 up = down = 0
@@ -96,10 +101,10 @@ def record(db_path, now, port, up, down):
                    (now, now))
 
 
-def samples(pid, port):
+def samples(pid, port, from_idle=False):
     # nettop buffers ordinary pipes. A PTY delivers each complete CSV frame
     # promptly, even when this process runs as a background login agent.
-    command = ["/usr/bin/nettop", "-x", "-L", "0", "-n", "-t", "loopback",
+    command = ["/usr/bin/nettop", "-c", "-x", "-L", "0", "-n", "-t", "loopback",
                "-m", "tcp", "-p", str(pid), "-s", "1", "-J", "bytes_in,bytes_out"]
     reader, writer = os.openpty()
     with closing(os.fdopen(reader, "rb", buffering=0)) as stream:
@@ -112,7 +117,7 @@ def samples(pid, port):
         finally:
             os.close(writer)
         try:
-            sampler = Sampler(pid, port)
+            sampler = Sampler(pid, port, from_idle)
             last_frame = time.monotonic()
             buffer = b""
             while time.monotonic() - last_frame < 8:
@@ -163,6 +168,52 @@ class Journal:
             del self.pending[hour]
 
 
+def socket_probe(pid):
+    # Darwin sys/proc_info.h: PROC_PIDLISTFDS=1, proc_fdinfo={int32,uint32},
+    # PROX_FDTYPE_SOCKET=2. Never infer usage from a process-wide byte total.
+    import ctypes
+    info = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    info.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    buf = ctypes.create_string_buffer(4096)
+
+    def alone():
+        n = info(pid, 1, 0, buf, len(buf))
+        if not 0 < n < len(buf) or n % 8:
+            return False
+        return sum(kind == 2 for _, kind in struct.iter_unpack("=iI", buf.raw[:n])) == 1
+
+    return alone
+
+
+def watch(pid, journal):
+    # Only sleep the expensive sampler after seeing the real listener. Once
+    # it is the sole socket, a new connection's first reading belongs to us.
+    alone = socket_probe(pid)
+    check = time.monotonic() + 60
+    idle = False
+    while True:
+        if time.monotonic() >= check:
+            if route_pid() != pid:
+                return
+            check = time.monotonic() + 60
+        if idle and alone():
+            journal.add(int(time.time()), 0, 0)
+            time.sleep(.5)
+            continue
+        with closing(samples(pid, journal.port, from_idle=idle)) as stream:
+            for up, down in stream:
+                if time.monotonic() >= check:
+                    if route_pid() != pid:
+                        return
+                    check = time.monotonic() + 60
+                journal.add(int(time.time()), up, down)
+                if not up and not down and alone():
+                    idle = True
+                    break
+            else:
+                return
+
+
 def run():
     import fcntl
     os.umask(0o077)
@@ -174,14 +225,7 @@ def run():
                 try:
                     pid = route_pid()
                     if pid and DB.is_file():
-                        check = time.monotonic() + 60
-                        with closing(samples(pid, PORT)) as stream:
-                            for up, down in stream:
-                                if time.monotonic() >= check:
-                                    if route_pid() != pid:
-                                        break
-                                    check = time.monotonic() + 60
-                                journal.add(int(time.time()), up, down)
+                        watch(pid, journal)
                 except (OSError, subprocess.SubprocessError):
                     pass
                 journal.flush()
