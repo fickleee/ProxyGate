@@ -1,11 +1,12 @@
 import sqlite3
+import sys
 import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.codex_route_meter import APP, Journal, Sampler, backend_name, record
+from scripts.codex_route_meter import APP, Journal, Sampler, backend_name, record, samples
 from traffic import TrafficMeter, get_traffic
 
 
@@ -19,6 +20,18 @@ def connection(client, received, sent):
 
 
 class RouteSamplerTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS nettop")
+    def test_nettop_stdin_stays_open_instead_of_spinning_on_eof(self):
+        import os
+        def check_tty(command, *, stdin, stdout, stderr):
+            self.assertTrue(os.isatty(stdin))
+            self.assertEqual(stdin, stdout)
+            raise InterruptedError
+
+        with patch("scripts.codex_route_meter.subprocess.Popen", side_effect=check_tty):
+            with self.assertRaises(InterruptedError):
+                next(samples(100, PORT))
+
     def setUp(self):
         self.sampler = Sampler(25809, PORT)
         self.assertIsNone(self.sampler.feed(HEADER))

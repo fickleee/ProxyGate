@@ -104,7 +104,10 @@ def samples(pid, port):
     reader, writer = os.openpty()
     with closing(os.fdopen(reader, "rb", buffering=0)) as stream:
         try:
-            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=writer,
+            # nettop polls stdin even in CSV mode. /dev/null is permanently
+            # readable at EOF and caused a busy loop under launchd. Keep the
+            # idle terminal attached for the lifetime of this reader.
+            proc = subprocess.Popen(command, stdin=writer, stdout=writer,
                                     stderr=subprocess.DEVNULL)
         finally:
             os.close(writer)
