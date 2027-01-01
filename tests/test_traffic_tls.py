@@ -46,7 +46,8 @@ class HelloTests(unittest.TestCase):
                 self.assertEqual(t.destination, "example.org")
 
     def test_no_sni_malformed_plaintext_and_limits(self):
-        for data in (hello(None), b"GET /" + hello(), b"\x16\x03\x01\xff\xff",
+        # SSL clients omit the DNS server_name extension for a literal IP.
+        for data in (hello("192.0.2.1"), b"GET /" + hello(), b"\x16\x03\x01\xff\xff",
                      b"\x16\x03\x03\x00\x05\x01\x00\x00\x01\x00",
                      (b"\x16\x03\x03\x40\x00\x01\x00\x60\x00" + bytes(16380)) * 2):
             t = Transfer({}, None, None, "test")
