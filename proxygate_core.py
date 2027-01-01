@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "2.1.15"
+VERSION = "2.1.16"
 STATE_HEARTBEAT = 5.0
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
@@ -88,6 +88,7 @@ def validate_config(value):
     cfg["listen_port"] = valid_port(cfg.get("listen_port", 7890))
     cfg["probe_interval"] = max(5, min(60, int(cfg.get("probe_interval", 10))))
     cfg["auto_discover"] = bool(cfg.get("auto_discover", True))
+    cfg["terminal_proxy"] = bool(cfg.get("terminal_proxy", False))
     cfg["preferred_port"] = valid_port(cfg["preferred_port"]) if cfg.get("preferred_port") else None
     cfg["shadow_port"] = cfg.get("shadow_port")
     if cfg["shadow_port"] is not None:
@@ -140,6 +141,8 @@ class Gateway:
         self.checked_at = 0.0
         self.running = False
         self.error = ""
+        self.terminal_sync_error = ""
+        self.terminal_synced_active = False
         self._server = None
         self._shadow = None
         self._stop = threading.Event()
@@ -719,6 +722,9 @@ class Gateway:
                     "picked": self.picked[0] if self.picked else None,
                     "picked_name": self.picked[1] if self.picked else None,
                     "preferred_port": cfg.get("preferred_port"), "auto_discover": cfg.get("auto_discover", True),
+                    "terminal_proxy": bool(cfg.get("terminal_proxy", False)),
+                    "terminal_synced_active": bool(self.terminal_synced_active),
+                    "terminal_sync_error": self.terminal_sync_error,
                     "confirmation": copy.deepcopy(self.confirmation),
                     "degraded": bool(self.grace_until),
                     "paths": copy.deepcopy(self.paths),
@@ -735,10 +741,32 @@ class Gateway:
     def _ui_signature(st):
         return (
             st["running"], st["picked"], st["picked_name"], st["preferred_port"],
-            st["auto_discover"], st["shadow_active"], st["confirmation"],
+            st["auto_discover"], st["terminal_proxy"], st["terminal_synced_active"],
+            st["terminal_sync_error"], st["shadow_active"], st["confirmation"],
             st["degraded"], st["error"], st["paths"], st["results"],
             st["backends"], st["logs"],
         )
+
+    def _sync_terminal_env(self, st):
+        from terminal_proxy import sync_terminal_proxy
+        desired_active = bool(st["terminal_proxy"] and st["running"] and st["picked"])
+        try:
+            sync_terminal_proxy(
+                self.state_path.parent,
+                enabled=st["terminal_proxy"],
+                active=bool(st["running"] and st["picked"]),
+                listen_port=st["listen_port"],
+                engine_pid=os.getpid(),
+            )
+            self.terminal_sync_error = ""
+            self.terminal_synced_active = desired_active
+            return True, ""
+        except Exception as exc:
+            err = str(exc)
+            self.terminal_sync_error = err
+            self.terminal_synced_active = False
+            self.log("同步终端代理状态失败：" + err)
+            return False, err
 
     def write_state(self, min_interval=0.0):
         with self._write_lock:
@@ -749,8 +777,11 @@ class Gateway:
                     and (now - self._last_state_write_at) < min_interval
                     and self.state_path.exists()):
                 return
+            self._sync_terminal_env(st)
+            st["terminal_synced_active"] = bool(self.terminal_synced_active)
+            st["terminal_sync_error"] = self.terminal_sync_error
             atomic_json(self.state_path, st)
-            self._last_ui_sig = sig
+            self._last_ui_sig = self._ui_signature(st)
             self._last_state_write_at = time.monotonic()
             if self.legacy_dir:
                 picked = "%s:%d" % (st["picked_name"], st["picked"]) if st["picked"] else "none"

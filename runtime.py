@@ -75,7 +75,7 @@ def launch_command():
 
 def default_config():
     return {"version": 2, "listen_port": 7890 if IS_MAC else 7899,
-            "auto_discover": True, "preferred_port": None, "probe_interval": 10,
+            "auto_discover": True, "terminal_proxy": False, "preferred_port": None, "probe_interval": 10,
             "shadow_port": 7892 if IS_MAC else None,
             "backends": ([{"name": "宝可梦", "port": 6064, "enabled": True},
                            {"name": "飞鸟", "port": 7892, "enabled": True},
@@ -245,19 +245,36 @@ def run_engine():
                     if action == "configure":
                         gate.save_config(data)
                         gate.refresh(force=True)
+                        gate.write_state()
                         result = {"ok": True, "msg": "已保存"}
+                    elif action == "set_terminal_proxy":
+                        cfg = gate.load_config()
+                        cfg["terminal_proxy"] = bool((data or {}).get("enabled", False))
+                        gate.save_config(cfg)
+                        gate.write_state()
+                        if gate.terminal_sync_error:
+                            result = {"ok": False, "msg": "同步终端代理失败：" + gate.terminal_sync_error}
+                        else:
+                            result = {
+                                "ok": True,
+                                "enabled": bool(cfg["terminal_proxy"]),
+                                "active": bool(gate.terminal_synced_active),
+                                "listen_port": cfg["listen_port"],
+                            }
                     elif action == "start":
                         ok, msg = gate.start(); result = {"ok": ok, "msg": msg}
+                        gate.write_state()
                     elif action == "stop":
                         ok, msg = gate.stop(); result = {"ok": ok, "msg": msg}
+                        gate.write_state()
                     elif action == "refresh":
                         gate.checked_at = 0
                         gate.refresh(force=True)
                         gate.check_paths()
+                        gate.write_state()
                         result = {"ok": True, "msg": "探测完成"}
                     else:
                         raise ValueError("不支持的操作")
-                    gate.write_state()
                 except Exception as exc:
                     result = {"ok": False, "msg": str(exc)}
                 finally:

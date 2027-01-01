@@ -14,6 +14,8 @@ from proxygate_core import VERSION, atomic_json, validate_config, valid_port
 from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
                      spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service)
+from terminal_proxy import (install_shell_hook, sync_terminal_proxy,
+                            terminal_proxy_summary, uninstall_shell_hook)
 from updater import check_for_updates, install_update
 
 _window = None
@@ -21,6 +23,7 @@ _tray = None
 _tray_state = None
 _quitting = False
 _bridge_cache = (0, {})
+_config_lock = threading.Lock()
 
 
 def bridge_status():
@@ -145,14 +148,26 @@ class Api:
                     pass
             st = {"running": False, "picked": None, "picked_name": None, "backends": cfg["backends"],
                   "listen_port": cfg["listen_port"], "preferred_port": cfg["preferred_port"],
-                  "auto_discover": cfg["auto_discover"], "results": {}, "logs": [], "managed": False,
+                  "auto_discover": cfg["auto_discover"], "terminal_proxy": cfg["terminal_proxy"],
+                  "results": {}, "logs": [], "managed": False,
                   "legacy": legacy.get("picked"), "error": "当前网关尚未由统一版接管"}
         else:
             st["managed"] = True
+            st["terminal_proxy"] = bool(st.get("terminal_proxy", cfg["terminal_proxy"]))
         bridge = dict(bridge_status())
         if bridge.get("running") and bridge.get("port") != cfg["listen_port"]:
             bridge["label"] = "现有应用接入指向端口 %s" % bridge.get("port")
+        terminal = terminal_proxy_summary(
+            DATA_DIR,
+            enabled=st["terminal_proxy"],
+            running=bool(st.get("running")),
+            picked=st.get("picked"),
+            listen_port=st.get("listen_port", cfg["listen_port"]),
+            sync_error=st.get("terminal_sync_error", ""),
+            synced_active=st.get("terminal_synced_active") if st.get("managed") else False,
+        )
         st.update(version=VERSION, platform="macOS" if IS_MAC else "Windows", bridge=bridge,
+                  terminal=terminal,
                   autostart=self.isAutostart(), system_summary=system_summary(),
                   data_dir=str(DATA_DIR), can_change_port=not (IS_MAC and bridge_status().get("running")))
         st["path_warning"] = path_warning(st)
@@ -160,12 +175,13 @@ class Api:
         return st
 
     def _configure(self, fn):
-        try:
-            cfg = read_config()
-            fn(cfg)
-            return request("configure", validate_config(cfg))
-        except Exception as exc:
-            return {"ok": False, "msg": str(exc)}
+        with _config_lock:
+            try:
+                cfg = read_config()
+                fn(cfg)
+                return request("configure", validate_config(cfg))
+            except Exception as exc:
+                return {"ok": False, "msg": str(exc)}
 
     def saveBackend(self, old_port, name, port):
         def edit(cfg):
@@ -210,6 +226,108 @@ class Api:
 
     def setAutoDiscover(self, value):
         return self._configure(lambda cfg: cfg.update(auto_discover=bool(value)))
+
+    def _engine_lock_busy(self):
+        try:
+            lock = FileLock(DATA_DIR / "engine.lock")
+            lock.close()
+            return False
+        except OSError:
+            return True
+
+    def setTerminalProxy(self, enabled):
+        target = bool(enabled)
+        with _config_lock:
+            try:
+                st = read_status()
+                if st:
+                    res = request("set_terminal_proxy", {"enabled": target})
+                    if not res.get("ok"):
+                        if "不支持的操作" in str(res.get("msg", "")):
+                            return {"ok": False, "msg": "后台网关版本较旧，请重启网关或完成升级后再开启终端代理"}
+                        return res
+                    active = bool(res.get("active"))
+                else:
+                    if self._engine_lock_busy():
+                        return {"ok": False, "msg": "后台网关正在启动，请稍后重试"}
+                    cfg = read_config()
+                    cfg["terminal_proxy"] = target
+                    cfg = validate_config(cfg)
+                    atomic_json(CONFIG, cfg)
+                    active = False
+                    sync_terminal_proxy(DATA_DIR, enabled=target, active=False, listen_port=cfg["listen_port"])
+                hook_newly_added = False
+                if target and IS_MAC and not os.environ.get("PROXYGATE_DATA_DIR"):
+                    hook_err = None
+                    try:
+                        hook = install_shell_hook(DATA_DIR)
+                        if not hook.get("ok"):
+                            hook_err = hook
+                        else:
+                            hook_newly_added = bool(hook.get("changed"))
+                    except Exception as exc:
+                        hook_err = {"ok": False, "msg": str(exc)}
+                    if hook_err is not None:
+                        try:
+                            if st:
+                                request("set_terminal_proxy", {"enabled": False})
+                            else:
+                                cfg = read_config()
+                                cfg["terminal_proxy"] = False
+                                atomic_json(CONFIG, validate_config(cfg))
+                                sync_terminal_proxy(DATA_DIR, enabled=False, active=False, listen_port=cfg["listen_port"])
+                        except Exception:
+                            pass
+                        return hook_err
+                if target:
+                    if hook_newly_added:
+                        msg = "已开启终端代理并接入 zsh（新开终端自动生效，已开终端执行 source ~/.zshrc 后生效）"
+                    elif active:
+                        msg = ("已开启终端代理（当前已接入终端下条命令生效）"
+                               if IS_MAC else "已开启终端代理（新开终端生效）")
+                    else:
+                        msg = "已开启终端代理，待网关就绪后生效"
+                else:
+                    msg = "已关闭终端代理"
+                return {"ok": True, "msg": msg, "enabled": target, "active": active}
+            except Exception as exc:
+                return {"ok": False, "msg": str(exc)}
+
+    def installTerminalHook(self):
+        with _config_lock:
+            try:
+                res = install_shell_hook(DATA_DIR)
+                if not res.get("ok"):
+                    return res
+                if res.get("changed"):
+                    res["msg"] = "已接入 zsh（新开终端自动生效，已开终端执行 source ~/.zshrc 后生效）"
+                return res
+            except Exception as exc:
+                return {"ok": False, "msg": str(exc)}
+
+    def uninstallTerminalHook(self):
+        with _config_lock:
+            try:
+                st = read_status()
+                cfg = read_config()
+                if cfg.get("terminal_proxy"):
+                    if st:
+                        res = request("set_terminal_proxy", {"enabled": False})
+                        if not res.get("ok"):
+                            if "不支持的操作" in str(res.get("msg", "")):
+                                return {"ok": False, "msg": "后台网关版本较旧，请重启网关后再移除接入"}
+                            return res
+                    else:
+                        if self._engine_lock_busy():
+                            return {"ok": False, "msg": "后台网关正在启动，请稍后重试"}
+                        cfg["terminal_proxy"] = False
+                        atomic_json(CONFIG, validate_config(cfg))
+                        sync_terminal_proxy(DATA_DIR, enabled=False, active=False, listen_port=cfg["listen_port"])
+                elif not st and not self._engine_lock_busy():
+                    sync_terminal_proxy(DATA_DIR, enabled=False, active=False, listen_port=cfg["listen_port"])
+                return uninstall_shell_hook()
+            except Exception as exc:
+                return {"ok": False, "msg": str(exc)}
 
     def setListenPort(self, value):
         if IS_MAC and bridge_status().get("running"):
@@ -355,10 +473,12 @@ class Api:
             if not result:
                 return {"ok": True, "msg": "已取消"}
             cfg = validate_config(json.loads(Path(result[0]).read_text(encoding="utf-8")))
-            # Port, compatibility and login settings belong to this machine.
-            current = read_config()
-            cfg["listen_port"], cfg["shadow_port"] = current["listen_port"], current["shadow_port"]
-            return request("configure", validate_config(cfg))
+            # Port, compatibility, terminal hook and login settings belong to this machine.
+            with _config_lock:
+                current = read_config()
+                cfg["listen_port"], cfg["shadow_port"] = current["listen_port"], current["shadow_port"]
+                cfg["terminal_proxy"] = current["terminal_proxy"]
+                return request("configure", validate_config(cfg))
         except Exception as exc:
             return {"ok": False, "msg": str(exc)}
 
@@ -427,17 +547,30 @@ def safe_spawn_engine(spawn_fn=spawn_engine, log_path=None):
         return {"ok": False, "msg": str(exc)}
 
 
-def watch_tray(update):
+def watch_tray(update, on_status=None):
     previous = None
+    previous_terminal = None
     while not _quitting:
         try:
             status = read_status()
             state = (*tray_presentation(status), selected_latency(status))
         except (OSError, ValueError, subprocess.SubprocessError):
+            status = None
             state = (*tray_presentation(None), None)
         if state != previous:
             update(*state)
             previous = state
+        if on_status is not None:
+            try:
+                enabled = bool(status.get("terminal_proxy")) if status is not None else bool(read_config().get("terminal_proxy"))
+            except (OSError, ValueError):
+                enabled = False
+            active = bool(enabled and status and status.get("running") and status.get("picked")
+                          and not status.get("terminal_sync_error"))
+            terminal_state = (enabled, active)
+            if terminal_state != previous_terminal:
+                on_status(*terminal_state)
+                previous_terminal = terminal_state
         time.sleep(1)
 
 
@@ -458,9 +591,20 @@ def collect_native_smoke(api, report):
         assert _window.evaluate_js("document.getElementById('version') === null")
         assert _window.evaluate_js("Boolean(document.getElementById('check-update')) && "
                                    "Boolean(document.getElementById('apply-update')) && "
+                                   "Boolean(document.getElementById('toggle-terminal')) && "
+                                   "Boolean(document.getElementById('terminal-proxy')) && "
+                                   "typeof window.pywebview.api.setTerminalProxy === 'function' && "
                                    "typeof window.pywebview.api.checkUpdate === 'function' && "
                                    "typeof window.pywebview.api.applyUpdate === 'function'")
         wait_js("Boolean(document.querySelector('[data-action=select]:not(:disabled)'))")
+        _window.evaluate_js("document.getElementById('toggle-terminal').click()")
+        wait_js("document.getElementById('toggle-terminal').classList.contains('active') && !document.getElementById('toggle-terminal').disabled")
+        assert (DATA_DIR / "terminal-proxy.sh").exists() if IS_MAC else True
+        _window.evaluate_js("document.getElementById('toggle-terminal').click()")
+        wait_js("!document.getElementById('toggle-terminal').classList.contains('active') && !document.getElementById('toggle-terminal').disabled")
+        if IS_MAC:
+            disabled_script = (DATA_DIR / "terminal-proxy.sh").read_text(encoding="utf-8")
+            assert 'unset "$_pg_k"' in disabled_script and "typeset -gx" not in disabled_script
         _window.evaluate_js("document.querySelector('[data-action=select]:not(:disabled)').click()")
         wait_js("document.getElementById('mode').textContent.startsWith('手动优先')")
         _window.evaluate_js("document.getElementById('auto').click()")
@@ -669,6 +813,14 @@ def main():
             class TrayHandler(NSObject):
                 def show_(self, sender):
                     show_window()
+                def toggleTerminalProxy_(self, sender):
+                    def run():
+                        try:
+                            cur = bool(read_config().get("terminal_proxy", False))
+                            api.setTerminalProxy(not cur)
+                        except Exception:
+                            pass
+                    threading.Thread(target=run, daemon=True).start()
                 def quit_(self, sender):
                     api.quitApp()
 
@@ -711,13 +863,32 @@ def main():
                 handler.redraw_status = lambda: apply_status(*latest[0])
                 item.button().addObserver_forKeyPath_options_context_(handler, "effectiveAppearance", 0, None)
                 menu = AppKit.NSMenu.alloc().initWithTitle_("ProxyGate")
-                for title, action in [("打开代理管理", "show:"), ("退出界面（代理继续运行）", "quit:")]:
-                    entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
-                    entry.setTarget_(handler); menu.addItem_(entry)
+                open_entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("打开代理管理", "show:", "")
+                open_entry.setTarget_(handler); menu.addItem_(open_entry)
+                term_entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("终端代理", "toggleTerminalProxy:", "")
+                term_entry.setTarget_(handler); menu.addItem_(term_entry)
+                menu.addItem_(AppKit.NSMenuItem.separatorItem())
+                quit_entry = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("退出界面（代理继续运行）", "quit:", "")
+                quit_entry.setTarget_(handler); menu.addItem_(quit_entry)
+                def apply_terminal_menu(enabled, active):
+                    with objc.autorelease_pool():
+                        term_entry.setState_(AppKit.NSControlStateValueOn if enabled else AppKit.NSControlStateValueOff)
+                        term_entry.setTitle_("终端代理（已生效）" if active else ("终端代理（待就绪）" if enabled else "终端代理"))
+                init_enabled = bool(status.get("terminal_proxy")) if status else bool(read_config().get("terminal_proxy"))
+                init_active = bool(init_enabled and status and status.get("running") and status.get("picked")
+                                   and not status.get("terminal_sync_error"))
+                apply_terminal_menu(init_enabled, init_active)
                 item.setMenu_(menu)
                 _tray = (item, handler, delegate)
                 tray_ready.set()
-                threading.Thread(target=watch_tray, args=(lambda color, title, latency: AppHelper.callAfter(apply_status, color, title, latency),), daemon=True).start()
+                threading.Thread(
+                    target=watch_tray,
+                    args=(
+                        lambda color, title, latency: AppHelper.callAfter(apply_status, color, title, latency),
+                        lambda enabled, active: AppHelper.callAfter(apply_terminal_menu, enabled, active),
+                    ),
+                    daemon=True,
+                ).start()
             _window.events.shown.wait(10)
             AppHelper.callAfter(create_tray)
             safe_spawn_engine()
@@ -734,8 +905,21 @@ def main():
             for color in ("green", "red", "amber", "gray"):
                 with Image.open(RESOURCE_DIR / ("assets/tray-%s.png" % color)) as asset:
                     images[color] = asset.convert("RGBA")
+            term_state = [bool(read_config().get("terminal_proxy", False)), False]
+            def toggle_win_terminal(*args):
+                def run():
+                    try:
+                        cur = bool(read_config().get("terminal_proxy", False))
+                        res = api.setTerminalProxy(not cur)
+                        if res.get("ok"):
+                            term_state[0] = bool(res.get("enabled"))
+                            term_state[1] = bool(res.get("active"))
+                    except Exception:
+                        pass
+                threading.Thread(target=run, daemon=True).start()
             tray = pystray.Icon("ProxyGate", images["gray"], "ProxyGate · 正在读取状态",
                                  menu=pystray.Menu(pystray.MenuItem("打开代理管理", show_window, default=True),
+                                                   pystray.MenuItem("终端代理", toggle_win_terminal, checked=lambda item: term_state[0]),
                                                    pystray.MenuItem("退出界面（代理继续运行）", lambda *args: api.quitApp())))
             def ready(icon):
                 icon.visible = True
@@ -750,8 +934,11 @@ def main():
                                    "native_icon_handle_present": bool(getattr(icon, "_icon_handle", None)),
                                    "icon_matches_expected": icon.icon is image,
                                    "icon_matches_asset": icon.icon is images[color]}
+                def apply_terminal_menu(enabled, active):
+                    # Avoid cross-thread icon.update_menu() on pystray Win32 while a menu may be opening.
+                    term_state[0], term_state[1] = enabled, active
                 try:
-                    watch_tray(apply_status)
+                    watch_tray(apply_status, on_status=apply_terminal_menu)
                 finally:
                     # Stop the same icon that owns this Win32 message loop,
                     # including when the window closed before tray startup.
