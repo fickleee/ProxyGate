@@ -587,6 +587,10 @@ def collect_native_smoke(api, report):
                 time.sleep(.2)
             raise TimeoutError("Native GUI state did not settle: " + expression)
         wait_js("document.getElementById('exit').textContent === 'Smoke proxy'")
+        wait_js("document.querySelector('#rows [data-service=openai][data-state=ok]') && "
+                "document.querySelector('#rows [data-service=google][data-state=ok]') && "
+                "document.querySelector('#exit-services [data-service=openai][data-state=ok]') && "
+                "document.querySelector('#exit-services [data-service=google][data-state=ok]')")
         assert _window.evaluate_js("document.title") == "ProxyGate"
         assert _window.evaluate_js("document.getElementById('version') === null")
         assert _window.evaluate_js("Boolean(document.getElementById('check-update')) && "
@@ -697,8 +701,23 @@ def collect_native_smoke(api, report):
         assert api.command("start")["ok"]
         wait_tray("green")
         response_code = DATA_DIR / "smoke-http-status"
-        # Observe a real failed probe while keeping the previously verified route.
+        google_code = DATA_DIR / "smoke-google-http-status"
+        google_region = DATA_DIR / "smoke-google-region"
+        # Observe region-blocked Gemini (HK): OpenAI passes while Gemini fails -> amber tray + checkmark/cross pills with HK tag.
+        google_region.write_text("Hong Kong", encoding="utf-8")
+        assert api.command("refresh")["ok"]
+        wait_tray("amber")
+        assert "Gemini 不支持 HK" in _tray_state["title"], _tray_state
+        _window.evaluate_js("render(%s)" % json.dumps(api.getStatus(), ensure_ascii=False))
+        assert _window.evaluate_js("Boolean(document.querySelector('#rows [data-service=openai][data-state=ok]')) && "
+                                   "Boolean(document.querySelector('#rows [data-service=google][data-state=fail]')) && "
+                                   "document.querySelector('#rows [data-service=google]').textContent.includes('HK')")
+        google_region.write_text("Chiyoda City, Tokyo, Japan", encoding="utf-8")
+        assert api.command("refresh")["ok"]
+        wait_tray("green")
+        # Observe a real failed probe on both targets while keeping the previously verified route.
         response_code.write_text("403", encoding="ascii")
+        google_code.write_text("403", encoding="ascii")
         refresh_result = []
         worker = threading.Thread(target=lambda: refresh_result.append(api.command("refresh")))
         worker.start()
@@ -718,16 +737,23 @@ def collect_native_smoke(api, report):
         finally:
             connection.close()
         response_code.write_text("401", encoding="ascii")
+        google_code.write_text("200", encoding="ascii")
         worker.join(20)
         assert not worker.is_alive() and refresh_result[0]["ok"], refresh_result
         wait_tray("green")
         assert not any("暂无可用代理" in line for line in read_status()["logs"]), read_status()["logs"]
-        for code, color in [(403, "red"), (429, "amber"), (503, "amber"), (401, "green")]:
-            response_code.write_text(str(code), encoding="ascii")
+        for oa_c, gg_c, color, expect_code in [
+            (403, 403, "red", None),
+            (429, 200, "amber", 429),
+            (503, 200, "amber", 503),
+            (401, 200, "green", None),
+        ]:
+            response_code.write_text(str(oa_c), encoding="ascii")
+            google_code.write_text(str(gg_c), encoding="ascii")
             assert api.command("refresh")["ok"]
-            wait_tray(color, code if color == "amber" else None)
-            if color == "amber":
-                assert str(code) in _tray_state["title"], _tray_state
+            wait_tray(color, expect_code)
+            if expect_code is not None:
+                assert str(expect_code) in _tray_state["title"], _tray_state
         result={"ok":True,"title":"ProxyGate","no_visible_version":True,
                 "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True,
                 "tray_transitions":transitions,"tray_updates_while_window_hidden":True,

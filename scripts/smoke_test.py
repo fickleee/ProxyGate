@@ -60,9 +60,11 @@ def main():
         if not openssl:
             openssl=next((p for p in ['C:/Program Files/Git/usr/bin/openssl.exe','C:/Program Files/OpenSSL/bin/openssl.exe'] if Path(p).exists()),None)
         if not openssl:raise RuntimeError('OpenSSL is required by the isolated smoke test')
-        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=api.openai.com','-addext','subjectAltName=DNS:api.openai.com'],capture_output=True,check=True)
+        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=api.openai.com','-addext','subjectAltName=DNS:api.openai.com,DNS:gemini.google.com'],capture_output=True,check=True)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
         response_code=data/'smoke-http-status';response_code.write_text('401',encoding='ascii')
+        google_response_code=data/'smoke-google-http-status';google_response_code.write_text('200',encoding='ascii')
+        google_region=data/'smoke-google-region';google_region.write_text('Chiyoda City, Tokyo, Japan',encoding='utf-8')
         response_delay=data/'smoke-delay-ms';response_delay.write_text('0',encoding='ascii')
         counts={'tls_probes':0,'forwarded_requests':0}
         close_after_connect = threading.Event()
@@ -74,15 +76,29 @@ def main():
                     if not part:return
                     payload+=part
                 if payload.startswith(b'CONNECT '):
+                    first_line=payload.split(b'\r\n',1)[0].decode('ascii',errors='ignore')
+                    is_google='gemini.google.com' in first_line
                     sock.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
                     if close_after_connect.is_set():
                         sock.recv(4096)
                         return
                     with context.wrap_socket(sock,server_side=True) as secured:
-                        secured.recv(4096);counts['tls_probes']+=1
-                        code=int(response_code.read_text(encoding='ascii'))
+                        req_text=secured.recv(4096).decode('ascii',errors='ignore');counts['tls_probes']+=1
+                        expected_req='POST /_/BardChatUi/data/batchexecute?rpcids=K4WWud&hl=en ' if is_google else 'GET /v1/models '
+                        if expected_req not in req_text:
+                            secured.sendall(b'HTTP/1.1 404 Wrong Path\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                            return
+                        code_file=google_response_code if is_google else response_code
+                        code=int(code_file.read_text(encoding='ascii'))
                         time.sleep(int(response_delay.read_text(encoding='ascii')) / 1000)
-                        secured.sendall(('HTTP/1.1 %d Smoke response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'%code).encode())
+                        if is_google and 200 <= code < 300:
+                            loc=google_region.read_text(encoding='utf-8').strip()
+                            inner=json.dumps([[loc,'SWML_DESCRIPTION_FROM_YOUR_INTERNET_ADDRESS',False,None,'']])
+                            outer=json.dumps([['wrb.fr','K4WWud',inner,None,None,None,'generic']])
+                            body=(")]}'\n\n"+outer+"\n").encode('utf-8')
+                            secured.sendall(('HTTP/1.1 %d Smoke response\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%(code,len(body))).encode()+body)
+                        else:
+                            secured.sendall(('HTTP/1.1 %d Smoke response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'%code).encode())
                 else:
                     counts['forwarded_requests']+=1;body=b'proxygate-smoke-ok'
                     sock.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: '+str(len(body)).encode()+b'\r\nConnection: close\r\n\r\n'+body)
@@ -105,7 +121,11 @@ def main():
             with opener.open('http://proxygate.smoke/ready',timeout=10) as response:
                 assert response.read()==b'proxygate-smoke-ok'
             assert runtime.request('refresh')['ok']
-            assert runtime.read_status()["paths"][str(port)]["http_status"] == 401
+            path_st = runtime.read_status()["paths"][str(port)]
+            assert path_st["http_status"] == 401 and path_st["healthy"] is True
+            assert path_st["services"]["openai"]["http_status"] == 401
+            assert path_st["services"]["google"]["http_status"] == 200
+            assert path_st["services"]["google"]["region"] == "JP"
             # A TLS EOF after CONNECT must not strand unrelated HTTP traffic.
             close_after_connect.set()
             assert runtime.request("refresh")["ok"]
