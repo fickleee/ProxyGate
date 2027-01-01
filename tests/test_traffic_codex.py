@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import sqlite3
@@ -42,7 +43,7 @@ class CodexTests(unittest.TestCase):
 
     def test_settle_once_after_restart_without_ids_on_disk_and_retention(self):
         now = int(time.time())
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             init_sessions(db)
             a = now-500
             rows = correlate(events(a), [(a, None, None)], a+30)
@@ -64,7 +65,7 @@ class CodexTests(unittest.TestCase):
 
     def test_midnight_close_day_preserves_ledger(self):
         at = datetime.combine(date.today(),datetime.min.time()).timestamp()
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             init_sessions(db)
             flows = [(at-20, at+200, 54)]
             save_sessions(db, correlate(events(at-20),flows,at+300),flows,[],at-900,at+300)
@@ -86,7 +87,7 @@ class CodexTests(unittest.TestCase):
             c = data["codex"]
             self.assertEqual((c["local"],c["other_gateway"],c["hosted"]),(100,22,11))
             self.assertIsNone(c["remote"])
-            with sqlite3.connect(meter.db) as db:
+            with closing(sqlite3.connect(meter.db)) as db, db:
                 db.execute("CREATE TABLE codex_clients(hour,tasks,other)")
                 db.execute("INSERT INTO codex_clients VALUES(?,12,3)",(h,))
             data = get_traffic(folder)
