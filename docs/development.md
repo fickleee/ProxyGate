@@ -37,6 +37,15 @@ Mac 安装器复用内容未变的 LaunchAgent 配置和已有登记，用 `laun
 
 应用按回环客户端与监听端口成对匹配。Mac 使用本机 lsof 与 libproc，Windows 使用系统 TCP 表。节点只在本机可验证时匹配上游源端口及入口端口，不根据当前选中出口推断旧连接。界面按应用、目标、出口、节点对同一批字节分别汇总，各维度不可再相加。数据目录可经 `PROXYGATE_DATA_DIR` 隔离。打包验收会确认测试请求出现在原生窗口的目的地排行，并检查按小时查看。
 
+<a id="codex-meter"></a>
+### Mac 独立 Codex 远控通道
+
+仅适用于已有 `com.zihan.codex-route` 独立服务、单独监听 `127.0.0.1:37482` 的 Mac。先确认它没有作为网关的后端，也不会回送到网关入口。以登录用户运行 `python scripts/install_codex_meter.py`。需要系统 Python 3、已有流量库和正在运行的服务。安装器只新增采样脚本和自己的登录项，不替换 App 或重启转发进程。
+
+采样程序按服务 PID 运行系统 `nettop`，每秒读取回环 TCP 计数，只计远控监听端口接入的一侧。入口接收为上传、发送为下载，不累加进程合计、转发到其他代理的第二跳或对外连接。进程变更后重新核对监听并从现有连接的当前值开始。没有捕获请求内容、域名或节点。按小时累加到已有 `usage` 表，采样起点和最近写入时间单独放在 `codex_route_collection`，空闲约每分钟确认一次。主网关照常清理超过保留期的记录。
+
+停止采样可单独执行 `launchctl bootout "gui/$(id -u)/com.zihan.proxygate.codex-meter"`。如需永久卸载，再移除本次新增的 `~/Library/LaunchAgents/com.zihan.proxygate.codex-meter.plist` 和 `~/Library/Application Support/ProxyGate/codex_route_meter.py`。历史统计随正常保留期清理。勿停止 `com.zihan.codex-route`。
+
 ### 排查入口和后端结果不一致
 
 查看本机数据目录的 `status.json`。对照同一时段的 `results`（直接探测后端）和 `paths`（经主入口、兼容入口发起独立 HTTPS 请求）。后者约每 60 秒执行，入口失败后约 10 秒再试，不参与选路。它们是独立连接，无法证明某条业务连接的 TLS 一定成功。

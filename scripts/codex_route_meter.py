@@ -1,0 +1,194 @@
+"""Optional passive macOS meter for the dedicated Codex Clash listener.
+
+Does not import the gateway, open network sockets or read route credentials.
+Reads only local TCP endpoint counters supplied by nettop for the launchd PID.
+"""
+import os
+import re
+import select
+import signal
+import sqlite3
+import subprocess
+import time
+from contextlib import closing
+from pathlib import Path
+
+DATA = Path.home() / "Library/Application Support/ProxyGate"
+DB = DATA / "traffic.sqlite3"
+LABEL = "com.zihan.codex-route"
+PORT = 37482
+APP = "Codex 远控（采样）"
+
+
+def backend_name(port):
+    return f"Clash · Codex 远控 · {port}"
+
+
+def route_pid():
+    out = subprocess.run(
+        ["/bin/launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, timeout=4,
+    )
+    if out.returncode or not re.search(r"^\s*program = .*/verge-mihomo\s*$", out.stdout, re.M):
+        return None
+    match = re.search(r"^\s*pid = ([1-9]\d*)\s*$", out.stdout, re.M)
+    return int(match[1]) if match else None
+
+
+class Sampler:
+    """Count a connection once on the listener side, never the outbound hop."""
+    def __init__(self, pid, port):
+        self.pid = pid
+        self.prefix = f"tcp4 127.0.0.1:{port}<->"
+        self.previous = None
+        self.owner = self.listening = False
+        self.current = {}
+
+    def feed(self, line):
+        row = line.strip().split(",")
+        label = row[0]
+        if row[:3] == ["", "bytes_in", "bytes_out"]:
+            result = None
+            if self.listening:
+                up = down = 0
+                if self.previous is not None:
+                    for key, (rx, tx) in self.current.items():
+                        old_rx, old_tx = self.previous.get(key, (0, 0))
+                        # An endpoint pair can be reused for a new connection.
+                        if rx < old_rx or tx < old_tx:
+                            old_rx = old_tx = 0
+                        up += rx - old_rx
+                        down += tx - old_tx
+                self.previous = self.current
+                result = up, down
+            else:
+                self.previous = None
+            self.owner = self.listening = False
+            self.current = {}
+            return result
+        if re.fullmatch(r".+\.\d+", label):
+            self.owner = label.endswith(f".{self.pid}")
+        elif self.owner and label.startswith(self.prefix):
+            peer = label[len(self.prefix):]
+            if peer == "*:*":
+                self.listening = True
+            elif (len(row) >= 3 and re.fullmatch(r"127\.0\.0\.1:\d{1,5}", peer)
+                  and all(re.fullmatch(r"[0-9]{1,19}", n) for n in row[1:3])):
+                self.current[peer] = (int(row[1]), int(row[2]))
+        return None
+
+
+def record(db_path, now, port, up, down):
+    # Use the existing schema so the currently running manager can display
+    # this lane without any bundle, service or network configuration changes.
+    hour = time.strftime("%Y-%m-%d %H", time.localtime(now))
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=.4)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""INSERT INTO usage(hour,app,destination,backend,route,up,down)
+                      VALUES(?,?,?,?,?,?,?) ON CONFLICT(hour,app,destination,backend,route)
+                      DO UPDATE SET up=up+excluded.up, down=down+excluded.down""",
+                   (hour, APP, "远控通道（未采集域名）", backend_name(port), "未识别", up, down))
+        db.execute("""CREATE TABLE IF NOT EXISTS codex_route_collection (
+                      id INTEGER PRIMARY KEY, started INTEGER, updated INTEGER)""")
+        db.execute("""INSERT INTO codex_route_collection VALUES(1,?,?)
+                      ON CONFLICT(id) DO UPDATE SET updated=max(updated,excluded.updated)""",
+                   (now, now))
+
+
+def samples(pid, port):
+    # nettop buffers ordinary pipes. A PTY delivers each complete CSV frame
+    # promptly, even when this process runs as a background login agent.
+    command = ["/usr/bin/nettop", "-x", "-L", "0", "-n", "-t", "loopback",
+               "-m", "tcp", "-p", str(pid), "-s", "1", "-J", "bytes_in,bytes_out"]
+    reader, writer = os.openpty()
+    with closing(os.fdopen(reader, "rb", buffering=0)) as stream:
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=writer,
+                                    stderr=subprocess.DEVNULL)
+        finally:
+            os.close(writer)
+        try:
+            sampler = Sampler(pid, port)
+            last_frame = time.monotonic()
+            buffer = b""
+            while time.monotonic() - last_frame < 8:
+                if not select.select([stream], [], [], 5)[0]:
+                    return
+                chunk = stream.read(65536)
+                if not chunk:
+                    return
+                *lines, buffer = (buffer + chunk).split(b"\n")
+                for line in lines:
+                    result = sampler.feed(line.decode("ascii", "replace"))
+                    if result is not None:
+                        last_frame = time.monotonic()
+                        yield result
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+class Journal:
+    def __init__(self, path, port):
+        self.path, self.port = path, port
+        self.pending = {}
+        self.due = self.last_write = 0
+
+    def add(self, now, up, down):
+        hour = time.strftime("%Y-%m-%d %H", time.localtime(now))
+        if up or down or now - self.last_write >= 60 or now < self.last_write:
+            _, u, d = self.pending.get(hour, (now, 0, 0))
+            self.pending[hour] = (now, u + up, d + down)
+        if self.pending and time.monotonic() >= self.due:
+            self.flush()
+
+    def flush(self):
+        self.due = time.monotonic() + 5
+        for hour, (when, up, down) in list(self.pending.items()):
+            try:
+                record(self.path, when, self.port, up, down)
+            except sqlite3.Error:
+                # Retry the same delta after a transient lock, never a total.
+                return
+            self.last_write = when
+            del self.pending[hour]
+
+
+def run():
+    import fcntl
+    os.umask(0o077)
+    with (DATA / "codex-route-meter.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        journal = Journal(DB, PORT)
+        try:
+            while True:
+                try:
+                    pid = route_pid()
+                    if pid and DB.is_file():
+                        check = time.monotonic() + 60
+                        with closing(samples(pid, PORT)) as stream:
+                            for up, down in stream:
+                                if time.monotonic() >= check:
+                                    if route_pid() != pid:
+                                        break
+                                    check = time.monotonic() + 60
+                                journal.add(int(time.time()), up, down)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                journal.flush()
+                time.sleep(5)
+        finally:
+            journal.flush()
+
+
+if __name__ == "__main__":
+    def stop(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    run()
