@@ -15,6 +15,7 @@ dist/
 local/
 /config.json
 /status.json
+traffic.sqlite3*
 /control.json
 .DS_Store
 smoke-results/

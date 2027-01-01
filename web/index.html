@@ -1,8 +1,8 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ProxyGate</title>
 <style>
 :root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#202533;background:#f6f7f9;font-size:14px;--accent:#355cdd;--muted:#707888;--line:#e5e8ee}*{box-sizing:border-box}body{margin:0}button,input{font:inherit}button{border:1px solid #dce0e8;background:#fff;color:#394254;border-radius:7px;padding:9px 14px;cursor:pointer;transition:background .16s,transform .16s}button:hover{background:#edf1fc}button:active{transform:translateY(1px)}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button.quiet{border:0;background:transparent;padding:7px 10px}button.danger{color:#a13939}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #9ab0ff;outline-offset:2px}.shell{display:grid;grid-template-columns:176px minmax(0,1fr);min-height:100vh}aside{padding:32px 18px;background:#eef0f4;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:28px}.brand{font-size:21px;font-weight:700;letter-spacing:-.6px;display:flex;gap:9px;align-items:center}.brand b{font-size:26px;color:var(--accent)}.nav{display:grid;gap:6px}.nav button{text-align:left;background:transparent;border:0;padding:11px 12px;color:#737b8b}.nav button.selected{background:#e0e6f9;color:#294dcc;font-weight:600}.aside-bottom{margin-top:auto;font-size:12px;color:var(--muted);line-height:1.8}.main{padding:34px 36px 28px;max-width:1200px;width:100%;margin:auto}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:30px}h1{font-size:24px;margin:0;font-weight:650;letter-spacing:-.5px}h2{font-size:16px;margin:0}p{margin:8px 0;color:var(--muted);line-height:1.6}.sub{font-size:12px;color:var(--muted)}.live{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}.dot{height:7px;width:7px;border-radius:50%;background:#8c94a4}.live.good{color:#237751}.live.good .dot{background:#2a9567}.live.warn{color:#9b6624}.live.warn .dot{background:#ca902c}.route{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center;padding:0 0 28px;border-bottom:1px solid var(--line)}.eyebrow{font-size:12px;color:var(--muted);margin-bottom:8px}.exit{font-size:29px;font-weight:650;letter-spacing:-.9px;line-height:1.3;transition:color .2s}.route-footer{margin-top:12px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:10px;flex-wrap:wrap}.route-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.section-head{display:flex;align-items:center;justify-content:space-between;margin:28px 0 16px;gap:12px}.auto{font-size:12px;border-radius:5px;padding:6px 10px}.auto.active,.toggle-btn.active{color:#355cdd;background:#ebefff;border-color:#d7e0ff}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th{font-size:11px;font-weight:500;color:#8990a0;padding:0 10px 10px 0}td{padding:15px 10px 15px 0;border-top:1px solid var(--line)}td:last-child,th:last-child{text-align:right;padding-right:0;white-space:nowrap}.software{display:flex;gap:10px;align-items:center;font-weight:600}.monogram{width:31px;height:31px;background:#edf0f6;border:1px solid #e2e6ee;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#576580;font-size:13px}.row-selected .monogram{background:#e5ebff;color:var(--accent);border-color:#d5dfff}.port{font-variant-numeric:tabular-nums;color:#7d8595;font-size:12px}.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#858d9a}.status.good{color:#287f59}.status.warn{color:#9b6b30}.status:before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}.badge{font-size:10px;color:var(--accent);margin-left:6px;font-weight:500}.row-actions{display:flex;gap:3px;justify-content:flex-end}.row-actions button{font-size:12px;padding:6px 8px}.empty{text-align:center;padding:40px;color:var(--muted)}.check{display:flex;align-items:center;gap:8px;font-size:13px;color:#626d80;cursor:pointer}.check input{accent-color:var(--accent);height:15px;width:15px}.diagnostic{margin-top:28px;padding-top:18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)}.note{background:#fff7e8;border:1px solid #eadbc0;border-radius:7px;padding:11px 14px;font-size:13px;color:#8b682f;margin-top:16px;line-height:1.5}.hidden{display:none!important}details{margin-top:24px;color:var(--muted);font-size:12px}summary{cursor:pointer;padding:8px 0}pre{font-family:ui-monospace,monospace;font-size:11px;max-height:190px;overflow:auto;background:#edf0f5;padding:14px;border-radius:6px;line-height:1.8;white-space:pre-wrap}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 0;border-bottom:1px solid var(--line)}.setting-row h2{font-size:14px}.setting-row p{font-size:12px}.setting-actions{display:flex;gap:8px}.settings-intro{margin-bottom:12px}.address{font-family:ui-monospace,monospace;font-size:13px}.input{border:1px solid #d6dce7;border-radius:6px;background:#fff;padding:10px 12px;width:100%;outline:none}.port-input{width:100px}.toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,10px);background:#202a40;color:white;box-shadow:0 6px 18px #202a4020;border-radius:8px;padding:12px 18px;opacity:0;transition:.2s;pointer-events:none;max-width:75vw;font-size:13px;z-index:10}.toast.show{opacity:1;transform:translate(-50%,0)}dialog{padding:26px;border:1px solid #e2e6ee;border-radius:12px;width:380px;box-shadow:0 24px 70px #17223d22}dialog::backdrop{background:#1f2a4333;backdrop-filter:blur(2px)}dialog h2{font-size:18px;margin-bottom:22px}label.field{display:grid;gap:7px;margin:15px 0;font-size:12px;color:#657084}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}.error{font-size:12px;color:#ad3d3d;min-height:18px}#page-settings{animation:appear .18s ease}#page-proxies{animation:appear .18s ease}@keyframes appear{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}@media(max-width:850px){.shell{grid-template-columns:142px 1fr}aside{padding:28px 14px}.main{padding:28px 23px}.brand{font-size:18px}.route{grid-template-columns:1fr}.route-actions{justify-content:flex-start}.exit{font-size:25px}.row-actions{flex-wrap:wrap}}
-</style></head><body>
-<div class="shell"><aside><div class="brand"><b>⇄</b>ProxyGate</div><nav class="nav" aria-label="主导航"><button id="nav-proxies" class="selected">代理软件</button><button id="nav-settings">设置与接入</button></nav><div class="aside-bottom"><div id="platform">正在连接…</div></div></aside>
+</style><link rel="stylesheet" href="traffic.css"></head><body>
+<div class="shell"><aside><div class="brand"><b>⇄</b>ProxyGate</div><nav class="nav" aria-label="主导航"><button id="nav-proxies" class="selected">代理软件</button><button id="nav-traffic">流量统计</button><button id="nav-settings">设置与接入</button></nav><div class="aside-bottom"><div id="platform">正在连接…</div></div></aside>
 <main class="main"><section id="page-proxies"><header><h1>代理软件</h1><div id="live" class="live"><i class="dot"></i><span>连接管理服务</span></div></header>
 <div class="route"><div><div class="eyebrow">当前出口</div><div class="exit" id="exit">正在读取</div><div class="route-footer"><span id="mode">—</span><span>·</span><span id="address" class="address">—</span></div></div><div class="route-actions"><button id="toggle-terminal" class="toggle-btn">终端代理：已关</button><button id="probe">立即探测</button><button id="toggle-gateway" class="primary">启动网关</button></div></div>
 <div id="notice" role="status" class="note hidden"></div>
@@ -11,6 +11,46 @@
 <div class="section-head"><label class="check"><input type="checkbox" id="discover">自动发现本机代理</label><span class="sub" id="count"></span></div>
 <div class="diagnostic"><span id="bridge-summary">正在读取应用接入状态</span><button class="quiet" id="go-settings">查看接入 →</button></div>
 <details><summary>运行日志</summary><pre id="logs">暂无日志</pre></details></section>
+<section id="page-traffic" class="hidden" aria-labelledby="traffic-title">
+  <header>
+    <h1 id="traffic-title">流量统计</h1>
+    <div class="traffic-controls" id="traffic-periods" role="group" aria-label="统计日期">
+      <button data-period="1">今天</button><button data-period="yesterday">昨天</button>
+      <button data-period="7" aria-pressed="true">近 7 天</button><button data-period="30">近 30 天</button>
+      <input id="traffic-date" type="date" aria-label="查看指定日期">
+    </div>
+  </header>
+  <div class="traffic-scope">
+    <span>本机经网关转发的 TCP 流量，含入口自检。套餐扣量以服务商为准。</span>
+    <span id="traffic-record"></span>
+  </div>
+  <button class="hidden" id="traffic-clear"></button>
+  <div id="traffic-message" role="status" class="hidden"></div>
+  <div id="traffic-content" class="hidden">
+    <div class="traffic-overview">
+      <div><span id="traffic-range">收发合计</span><strong id="traffic-total"></strong></div>
+      <div><span><i class="traffic-down"></i>下载</span><strong id="traffic-down"></strong></div>
+      <div><span><i class="traffic-up"></i>上传</span><strong id="traffic-up"></strong></div>
+    </div>
+    <div id="traffic-point"></div>
+    <div id="traffic-chart" role="group" aria-label="每日流量"></div>
+    <div class="section-head">
+      <h2>流量明细</h2>
+      <div class="traffic-controls" id="traffic-dimensions" role="group" aria-label="汇总方式">
+        <button data-dimension="apps" aria-pressed="true">应用</button>
+        <button data-dimension="destinations">目的地</button>
+        <button data-dimension="backends">出口</button>
+        <button data-dimension="routes">节点</button>
+      </div>
+    </div>
+    <div class="traffic-scope" id="traffic-hint"></div>
+    <table aria-label="按总流量从高到低排列">
+      <thead><tr><th id="traffic-column">应用</th><th>下载</th><th>上传</th><th>合计 ↓</th><th>占比</th></tr></thead>
+      <tbody id="traffic-rows"></tbody>
+    </table>
+    <button class="quiet hidden" id="traffic-more"></button>
+  </div>
+</section>
 <section id="page-settings" class="hidden"><header><h1>设置与接入</h1><span class="sub">在这台电脑上</span></header>
 <div class="setting-row"><div><h2>统一代理入口</h2><p id="settings-address" class="address">—</p><p id="system-summary"></p></div><div class="setting-actions"><input id="listen-port" class="input port-input" type="number" min="1" max="65535" aria-label="网关端口"><button id="save-port">保存端口</button></div></div>
 <div class="setting-row"><div><h2>开机运行</h2><p>登录后启动代理管理与后台网关</p></div><label class="check"><input type="checkbox" id="autostart">开启</label></div>
@@ -28,8 +68,8 @@
 const $=id=>document.getElementById(id);let state=null,ready=false,polling=false,busy=false;const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(msg){$('toast').textContent=msg;$('toast').classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').classList.remove('show'),3600)}
 async function call(name,args=[],button=null){if(!ready)return {ok:false,msg:'管理服务尚未连接'};if(busy)return {ok:false,msg:'上一项操作正在进行'};busy=true;const label=button?.textContent;if(button){button.disabled=true;button.textContent='处理中…'}try{let r=await window.pywebview.api[name](...args);if(r.msg)toast(r.msg);await refresh();return r}catch(e){const msg='操作未完成：'+String(e);toast(msg);return {ok:false,msg}}finally{busy=false;if(button){button.disabled=false;button.textContent=label}if(state)renderControls(state)}}
-function page(name){for(const n of ['proxies','settings']){$('page-'+n).classList.toggle('hidden',n!==name);$('nav-'+n).classList.toggle('selected',n===name)}}
-$('nav-proxies').onclick=()=>page('proxies');$('nav-settings').onclick=()=>page('settings');$('go-settings').onclick=()=>page('settings');
+function page(name){for(const n of ['proxies','traffic','settings']){$('page-'+n).classList.toggle('hidden',n!==name);$('nav-'+n).classList.toggle('selected',n===name)}trafficView.poll()}
+$('nav-traffic').onclick=()=>page('traffic');
 function renderControls(st){$('probe').disabled=!st.managed||busy;$('add').disabled=!st.managed||busy;$('auto').disabled=!st.managed||busy;$('discover').disabled=!st.managed||busy;$('toggle-terminal').disabled=busy;$('terminal-proxy').disabled=busy;$('terminal-shell-action').disabled=busy;$('toggle-gateway').disabled=busy;$('toggle-gateway').textContent=st.running?'停止网关':'启动网关';$('save-port').disabled=st.running||!st.can_change_port||!st.managed||busy;$('listen-port').disabled=$('save-port').disabled;$('reconnect').disabled=!st.bridge.active||!st.managed||busy;$('purge-tun').disabled=busy;$('import').disabled=!st.managed||busy;$('check-update').disabled=busy;$('apply-update').disabled=busy}
 function render(st){state=st;$('platform').textContent=st.platform;let pending=st.running&&st.confirmation?.port===st.picked;let good=st.managed&&st.running&&st.picked&&!pending&&!st.path_warning;let text=pending?'探测复核中':st.path_warning|| (good?'代理运行中':st.running?'暂无可用出口':st.managed?'网关已停止':'等待接管');$('live').className='live '+(good?'good':'warn');$('live').lastElementChild.textContent=text;$('exit').textContent=st.picked_name||(st.legacy?'旧版网关正在运行':'暂无可用代理');$('address').textContent='127.0.0.1:'+st.listen_port;$('mode').textContent=st.preferred_port?'手动优先'+(st.preferred_port!==st.picked?' · 已回退':''):'自动选择';$('auto').classList.toggle('active',!st.preferred_port);$('settings-address').textContent='http://127.0.0.1:'+st.listen_port;$('system-summary').textContent=st.system_summary;if(document.activeElement!==$('listen-port'))$('listen-port').value=st.listen_port;$('discover').checked=st.auto_discover;$('autostart').checked=st.autostart;
 let notice=st.error||(!st.managed?'现有网关仍在运行。统一版尚未接管，当前连接保持原样。':'');if(st.preferred_port&&st.preferred_port!==st.picked&&st.running)notice='手动选择的代理暂不可用，已自动回退到可用出口。';$('notice').textContent=notice;$('notice').classList.toggle('hidden',!notice);
@@ -68,4 +108,4 @@ $('quit').onclick=()=>call('quitApp');window.addEventListener('pywebviewready',(
   if(!managerVisible||document.hidden)refresh();
   updatePolling();
 });
-</script></body></html>
+</script><script src="traffic.js"></script></body></html>

@@ -15,9 +15,19 @@ class StatusReader(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandl
             reply(None, "页面无法读取代理状态")
             return
 
+        args = ()
+        if str(message.name()) == "proxyGateTraffic":
+            try:
+                period, day, app = message.body()
+                args = (int(period), str(day), str(app))
+            except (TypeError, ValueError):
+                reply(None, "无效的流量查询")
+                return
+
         def read():
             try:
-                payload = json.dumps(self.get_status(), ensure_ascii=False)
+                result = self.get_traffic(*args) if args else self.get_status()
+                payload = json.dumps(result, ensure_ascii=False)
             except Exception as exc:
                 AppHelper.callAfter(reply, None, str(exc))
             else:
@@ -26,12 +36,14 @@ class StatusReader(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandl
         threading.Thread(target=read, daemon=True).start()
 
 
-def install_status_reader(window, get_status):
+def install_status_reader(window, get_status, get_traffic):
     from webview.platforms.cocoa import BrowserView
 
     controller = BrowserView.instances[window.uid].webview.configuration().userContentController()
     reader = StatusReader.alloc().init()
     reader.page_url = window.real_url
     reader.get_status = get_status
-    controller.addScriptMessageHandlerWithReply_contentWorld_name_(
-        reader, WebKit.WKContentWorld.pageWorld(), "proxyGateStatus")
+    reader.get_traffic = get_traffic
+    for name in ("proxyGateStatus", "proxyGateTraffic"):
+        controller.addScriptMessageHandlerWithReply_contentWorld_name_(
+            reader, WebKit.WKContentWorld.pageWorld(), name)

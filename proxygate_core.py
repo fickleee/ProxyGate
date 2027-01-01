@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "2.1.16"
+VERSION = "2.2.0"
 STATE_HEARTBEAT = 5.0
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
@@ -134,6 +134,7 @@ class Gateway:
         self.forwarding = dict(accepted=0, pending=0, active=0, peak_active=0,
                                setup_failed=0, client_resets=0, io_errors=0)
         self.recent_flows = []
+        self.traffic = None
         self._failure_counts = {}
         self._last_probe_state = {}
         self._last_probe_failure = {}
@@ -479,7 +480,7 @@ class Gateway:
                 pending = pending or (picked and time.monotonic() < self.grace_until)
             choices = ([picked] if picked in good or pending else []) + [b for b in good if b != picked]
             upstream = None
-            for p, _ in choices:
+            for p, backend_name in choices:
                 flow.update(stage="连接后端", backend=p)
                 try:
                     upstream = socket.create_connection(("127.0.0.1", p), FORWARD_TIMEOUT)
@@ -496,9 +497,14 @@ class Gateway:
                         self.forwarding["active"] += 1
                         self.forwarding["peak_active"] = max(self.forwarding["peak_active"], self.forwarding["active"])
                     flow["connect_ms"] = round((time.monotonic() - start) * 1000, 1)
+                    if self.traffic is not None:
+                        flow["_transfer"] = self.traffic.begin(flow, client, upstream, p, backend_name)
                     self._pump(client, upstream, flow, start)
                 finally:
                     upstream.close()
+                    transfer = flow.pop("_transfer", None)
+                    if transfer is not None:
+                        self.traffic.finish(transfer)
         except OSError as exc:
             flow.update(error=type(exc).__name__, errno=exc.errno)
         finally:
@@ -527,6 +533,7 @@ class Gateway:
         # One thread per tunnel. Backpressure in one direction must not block
         # the other. Buffer at most one chunk per destination.
         peer = {client: upstream, upstream: client}
+        transfer = flow.get("_transfer")
         pending = {}
         # poll has no FD_SETSIZE ceiling on Unix. Windows select only
         # sees the two sockets in this tunnel.
@@ -573,6 +580,8 @@ class Gateway:
                             if not chunk:
                                 flow["stage"] = "后端关闭" if sock is upstream else "客户端关闭"
                                 return
+                            if sock is client and transfer and transfer.destination is None:
+                                transfer.inspect(chunk)
                             pending[peer[sock]] = memoryview(chunk)
                     except BlockingIOError:
                         continue
@@ -725,6 +734,7 @@ class Gateway:
                     "terminal_proxy": bool(cfg.get("terminal_proxy", False)),
                     "terminal_synced_active": bool(self.terminal_synced_active),
                     "terminal_sync_error": self.terminal_sync_error,
+                    "traffic_error": self.traffic.error if self.traffic else "",
                     "confirmation": copy.deepcopy(self.confirmation),
                     "degraded": bool(self.grace_until),
                     "paths": copy.deepcopy(self.paths),

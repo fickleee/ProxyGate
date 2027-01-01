@@ -17,6 +17,7 @@ from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOU
 from terminal_proxy import (install_shell_hook, sync_terminal_proxy,
                             terminal_proxy_summary, uninstall_shell_hook)
 from updater import check_for_updates, install_update
+from traffic import get_traffic
 
 _window = None
 _tray = None
@@ -136,6 +137,20 @@ class WindowsCallbacks(dict):
 
 
 class Api:
+    def getTraffic(self, period=7, day="", app=""):
+        try:
+            report = get_traffic(DATA_DIR, period, day, app)
+            status = read_status()
+            if status and status.get("traffic_error"):
+                report["error"] = status["traffic_error"]
+            elif report["ok"] and (not status or not status.get("running")):
+                report["error"] = "网关未运行，当前显示历史记录"
+            elif report["ok"] and time.time() - report["updated_at"] > 120:
+                report["error"] = "统计记录暂未更新"
+            return report
+        except Exception:
+            return {"ok": False, "error": "无法读取流量记录，请稍后重试"}
+
     def getStatus(self):
         cfg = read_config()
         st = read_status()
@@ -587,6 +602,23 @@ def collect_native_smoke(api, report):
                 time.sleep(.2)
             raise TimeoutError("Native GUI state did not settle: " + expression)
         wait_js("document.getElementById('exit').textContent === 'Smoke proxy'")
+        wait_js("typeof trafficView !== 'undefined' && !!window.pywebview.api.getTraffic")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            traffic = api.getTraffic()
+            if any(d["name"] == "proxygate.smoke" and d["up"] and d["down"]
+                   for d in traffic.get("destinations", [])):
+                break
+            time.sleep(.2)
+        else:
+            raise AssertionError("Isolated forward was not counted")
+        _window.run_js("document.getElementById('nav-traffic').click(); trafficView.load(true)")
+        wait_js("document.getElementById('traffic-content').dataset.loaded === 'true'")
+        _window.run_js("document.querySelector('[data-dimension=destinations]').click()")
+        wait_js("document.getElementById('traffic-rows').textContent.includes('proxygate.smoke')")
+        _window.run_js("document.querySelector('[data-period=\"1\"]').click(); trafficView.load(true)")
+        wait_js("document.querySelectorAll('#traffic-chart [data-slot]').length === 24")
+        _window.run_js("document.getElementById('nav-proxies').click()")
         assert _window.evaluate_js("document.title") == "ProxyGate"
         assert _window.evaluate_js("document.getElementById('version') === null")
         assert _window.evaluate_js("Boolean(document.getElementById('check-update')) && "
@@ -730,6 +762,7 @@ def collect_native_smoke(api, report):
                 assert str(code) in _tray_state["title"], _tray_state
         result={"ok":True,"title":"ProxyGate","no_visible_version":True,
                 "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True,
+                "traffic_breakdown":True, "traffic_hourly":True,
                 "tray_transitions":transitions,"tray_updates_while_window_hidden":True,
                 "transient_failure_retains_route":True,"pending_status_is_amber":True,
                 "pending_route_forwards_requests":True,
@@ -786,7 +819,7 @@ def main():
         _window.events.before_show += bind_windows_visibility
     if IS_MAC:
         from mac_status import install_status_reader
-        _window.events.before_show += lambda: install_status_reader(_window, api.getStatus)
+        _window.events.before_show += lambda: install_status_reader(_window, api.getStatus, api.getTraffic)
     tray_ready = threading.Event()
 
     def closing():
