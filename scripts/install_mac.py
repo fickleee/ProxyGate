@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime import DATA_DIR, CONFIG, FileLock, ensure_data, read_status, VERSION, launch_disabled
+from scripts.build_inputs import source_digest
 
 APP = Path('/Applications/ProxyGate.app')
 EXTERNAL = Path('/Applications/ProxyBridge.app')
@@ -142,16 +143,22 @@ def main(source):
     info = plistlib.loads((source/'Contents/Info.plist').read_bytes())
     if info.get('CFBundleIdentifier') != 'com.zihan.proxygate' or info.get('CFBundleShortVersionString') != VERSION:
         raise RuntimeError('Unexpected application')
-    if APP.exists():
-        current = plistlib.loads((APP/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+    previous_info = (APP/'Contents/Info.plist').read_bytes() if APP.exists() else None
+    if previous_info is not None:
+        current = plistlib.loads(previous_info)['CFBundleShortVersionString']
         if tuple(map(int, current.split('.'))) > tuple(map(int, VERSION.split('.'))):
             raise RuntimeError(f'Refusing ProxyGate downgrade from {current} to {VERSION}')
+    if info.get('ProxyGateSourceDigest') != source_digest():
+        raise RuntimeError('Stale ProxyGate build. Merge source changes and rebuild before installing.')
     nested = source/'Contents/Helpers/ProxyBridge.app'
     if not nested.exists():
         raise RuntimeError('Embedded controller missing')
     run(['codesign', '--verify', '--deep', '--strict', str(source)], check=True)
     ensure_data()
     lock = FileLock(DATA_DIR/'install.lock')
+    if previous_info != ((APP/'Contents/Info.plist').read_bytes() if APP.exists() else None):
+        lock.close()
+        raise RuntimeError('Installed ProxyGate changed during preflight. Check the active build first.')
     original = {}
     for label in LABELS:
         path = AGENTS/(label+'.plist')

@@ -2,9 +2,11 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.codex_route_meter import APP, Journal, Sampler, backend_name, record, samples
 from traffic import TrafficMeter, get_traffic
@@ -23,14 +25,44 @@ class RouteSamplerTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "macOS nettop")
     def test_nettop_stdin_stays_open_instead_of_spinning_on_eof(self):
         import os
-        def check_tty(command, *, stdin, stdout, stderr):
-            self.assertTrue(os.isatty(stdin))
-            self.assertEqual(stdin, stdout)
+        import select
+        def check_tty(command, *, stdin, stdout, stderr, pass_fds):
+            self.assertGreater(int(command[command.index("-L") + 1]), 0)
+            self.assertTrue(os.isatty(stdout))
+            self.assertEqual(len(pass_fds), 1)
+            self.assertFalse(select.select([stdin], [], [], 0)[0])
+            os.write(pass_fds[0], b"x")
+            self.assertEqual(os.read(stdin, 1), b"x")
             raise InterruptedError
 
         with patch("scripts.codex_route_meter.subprocess.Popen", side_effect=check_tty):
             with self.assertRaises(InterruptedError):
                 next(samples(100, PORT))
+
+    @staticmethod
+    def batch(*values, status=0, tail=b""):
+        rows = []
+        for received, sent in values:
+            rows.extend([HEADER, "verge-mihomo.100,0,0,", LISTEN,
+                         connection(52123, received, sent)])
+        stream = BytesIO(("\r\n".join(rows) + "\r\n").encode() + tail)
+        return nullcontext((stream, Mock(wait=Mock(return_value=status))))
+
+    def test_finite_batches_keep_delta_baseline_and_flush_last_frame_once(self):
+        batches = [self.batch((100, 200), (110, 230)),
+                   self.batch((115, 250), (2, 4)),
+                   self.batch((2, 4), (3, 5)),
+                   self.batch((90, 190), status=1)]
+        with patch("scripts.codex_route_meter._nettop", side_effect=batches), \
+             patch("scripts.codex_route_meter.select.select", return_value=([1], [], [])):
+            self.assertEqual(list(samples(100, PORT)),
+                             [(0, 0), (10, 30), (5, 20), (2, 4), (0, 0), (1, 1)])
+
+    def test_incomplete_batch_does_not_commit_partial_frame(self):
+        batch = self.batch((4, 5), (44, 55), tail=b"tcp4 127.")
+        with patch("scripts.codex_route_meter._nettop", return_value=batch), \
+             patch("scripts.codex_route_meter.select.select", return_value=([1], [], [])):
+            self.assertEqual(list(samples(100, PORT, from_idle=True)), [(4, 5)])
 
     def setUp(self):
         self.sampler = Sampler(25809, PORT)

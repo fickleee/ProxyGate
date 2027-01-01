@@ -66,6 +66,7 @@ class MacRegistrationTests(unittest.TestCase):
         (path / "Contents/Helpers/ProxyBridge.app").mkdir(parents=True)
         (path / "Contents/Info.plist").write_bytes(plistlib.dumps({
             "CFBundleIdentifier": "com.zihan.proxygate", "CFBundleShortVersionString": self.install.VERSION,
+            "ProxyGateSourceDigest": self.install.source_digest(),
             "CFBundleExecutable": "ProxyGate"}))
         (path / "Contents/MacOS/ProxyGate").write_bytes(code)
         (path / "Contents/_CodeSignature/CodeResources").write_bytes(b"resources")
@@ -78,6 +79,17 @@ class MacRegistrationTests(unittest.TestCase):
              patch.object(self.install, "ensure_data") as ensure, patch.object(self.install, "run") as run:
             self.make_app(source, b"old")
             with self.assertRaisesRegex(RuntimeError, "downgrade"):
+                self.install.main(source)
+            ensure.assert_not_called()
+            run.assert_not_called()
+
+    def test_stale_same_version_build_leaves_data_and_services_alone(self):
+        app, source = self.root / "ProxyGate.app", self.root / "old.app"
+        self.make_app(app, b"active")
+        self.make_app(source, b"stale")
+        with patch.object(self.install, "APP", app), patch.object(self.install, "source_digest", return_value="changed"), \
+             patch.object(self.install, "ensure_data") as ensure, patch.object(self.install, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "Stale ProxyGate build"):
                 self.install.main(source)
             ensure.assert_not_called()
             run.assert_not_called()

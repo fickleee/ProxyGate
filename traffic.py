@@ -258,7 +258,7 @@ class TrafficMeter:
             raise
         self.updated, self.error = now, ""
 
-    def _write(self, rows, now):
+    def _write(self, rows, now, sampled_clients=None):
         first = not self.updated or not self.db.exists()
         with closing(sqlite3.connect(self.db, timeout=.5)) as db, db:
             if first:
@@ -269,7 +269,17 @@ class TrafficMeter:
                     PRIMARY KEY(hour,app,destination,backend,route)) WITHOUT ROWID""")
                 db.execute("CREATE TABLE IF NOT EXISTS collection (id INTEGER PRIMARY KEY, started INTEGER, updated INTEGER)")
             today = datetime.fromtimestamp(now).date()
+            if sampled_clients:
+                db.execute("""CREATE TABLE IF NOT EXISTS codex_clients (
+                              hour TEXT PRIMARY KEY,tasks INTEGER,other INTEGER) WITHOUT ROWID""")
+                db.executemany("""INSERT INTO codex_clients VALUES(?,?,?)
+                                  ON CONFLICT(hour) DO UPDATE SET tasks=tasks+excluded.tasks,
+                                  other=other+excluded.other""",
+                               ((h,u,d) for h,(u,d) in sampled_clients.items()))
             if first or today != datetime.fromtimestamp(self.updated).date():
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='codex_clients'").fetchone():
+                    db.execute("DELETE FROM codex_clients WHERE hour < ?",
+                               ((today - timedelta(days=RETENTION_DAYS-1)).isoformat(),))
                 db.execute("DELETE FROM usage WHERE hour < ?",
                            ((today - timedelta(days=RETENTION_DAYS-1)).isoformat(),))
             db.executemany("""INSERT INTO usage VALUES (?,?,?,?,?,?,?)
@@ -311,7 +321,7 @@ def get_traffic(folder, period=7, day="", app="", category="", backend=""):
             if category and service != category:
                 continue
             relay = owner == "ProxyBridge 中转"
-            identified = not relay and owner not in (UNKNOWN, "Codex 远控（采样）")
+            identified = not relay and owner not in (UNKNOWN, "Codex 远控（采样）", "未识别（网关采样）")
             hint = inferred_app(target) if relay or owner == UNKNOWN else ""
             application = owner
             if hint:

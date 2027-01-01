@@ -11,7 +11,7 @@ import sqlite3
 import struct
 import subprocess
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 DATA = Path.home() / "Library/Application Support/ProxyGate"
@@ -101,37 +101,25 @@ def record(db_path, now, port, up, down):
                    (now, now))
 
 
-def samples(pid, port, from_idle=False):
-    # nettop buffers ordinary pipes. A PTY delivers each complete CSV frame
-    # promptly, even when this process runs as a background login agent.
-    command = ["/usr/bin/nettop", "-c", "-x", "-L", "0", "-n", "-t", "loopback",
-               "-m", "tcp", "-p", str(pid), "-s", "1", "-J", "bytes_in,bytes_out"]
+@contextmanager
+def _nettop(command):
+    # A PTY keeps stdout line-buffered. nettop also polls stdin in CSV
+    # mode. Give it both ends of a quiet pipe so even a sudden parent exit
+    # cannot turn EOF into a busy loop before this finite batch finishes.
     reader, writer = os.openpty()
-    with closing(os.fdopen(reader, "rb", buffering=0)) as stream:
+    with os.fdopen(reader, "rb", buffering=0) as stream:
         try:
-            # nettop polls stdin even in CSV mode. /dev/null is permanently
-            # readable at EOF and caused a busy loop under launchd. Keep the
-            # idle terminal attached for the lifetime of this reader.
-            proc = subprocess.Popen(command, stdin=writer, stdout=writer,
-                                    stderr=subprocess.DEVNULL)
+            idle, hold = os.pipe()
+            try:
+                proc = subprocess.Popen(command, stdin=idle, stdout=writer,
+                                        stderr=subprocess.DEVNULL, pass_fds=(hold,))
+            finally:
+                os.close(idle)
+                os.close(hold)
         finally:
             os.close(writer)
         try:
-            sampler = Sampler(pid, port, from_idle)
-            last_frame = time.monotonic()
-            buffer = b""
-            while time.monotonic() - last_frame < 8:
-                if not select.select([stream], [], [], 5)[0]:
-                    return
-                chunk = stream.read(65536)
-                if not chunk:
-                    return
-                *lines, buffer = (buffer + chunk).split(b"\n")
-                for line in lines:
-                    result = sampler.feed(line.decode("ascii", "replace"))
-                    if result is not None:
-                        last_frame = time.monotonic()
-                        yield result
+            yield stream, proc
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -140,6 +128,41 @@ def samples(pid, port, from_idle=False):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+def samples(pid, port, from_idle=False, sampler=None):
+    command = ["/usr/bin/nettop", "-c", "-x", "-L", "15", "-n", "-t", "loopback",
+               "-m", "tcp", "-p", str(pid), "-s", "1", "-J", "bytes_in,bytes_out"]
+    sampler = sampler or Sampler(pid, port, from_idle)
+    last_frame = time.monotonic()
+    header = b",bytes_in,bytes_out,"
+    # One continuous sequence of frames across process boundaries. Flush
+    # the last complete frame on clean EOF and skip the next leading header.
+    sampler.feed(header.decode())
+    while time.monotonic() - last_frame < 8:
+        with _nettop(command) as (stream, proc):
+            buffer = b""
+            started = False
+            while time.monotonic() - last_frame < 8:
+                if not select.select([stream], [], [], 5)[0]:
+                    return
+                chunk = stream.read(65536)
+                if chunk:
+                    *lines, buffer = (buffer + chunk).split(b"\n")
+                elif not started or buffer or proc.wait(timeout=2):
+                    return
+                else:
+                    lines = [header]
+                for line in lines:
+                    if not started:
+                        started = line.rstrip() == header
+                        continue
+                    result = sampler.feed(line.decode("ascii", "replace"))
+                    if result is not None:
+                        last_frame = time.monotonic()
+                        yield result
+                if not chunk:
+                    break
 
 
 class Journal:
