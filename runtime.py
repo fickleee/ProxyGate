@@ -28,6 +28,15 @@ COMMANDS = DATA_DIR / "commands"
 LOG = DATA_DIR / "gateway.log"
 
 
+def launch_disabled(output, label):
+    # launchctl prints either true/false or disabled/enabled, depending on macOS.
+    for line in output.splitlines():
+        name, _, state = line.partition("=>")
+        if name.strip() == f'"{label}"':
+            return state.strip() in {"true", "disabled"}
+    return False
+
+
 def bridge_app():
     """The vendor-signed controller remains intact inside the single app bundle."""
     if IS_MAC and FROZEN:

@@ -13,7 +13,7 @@ from tray_status import path_warning, tray_presentation, selected_latency, compa
 from proxygate_core import VERSION, atomic_json, validate_config, valid_port
 from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
-                     spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service)
+                     spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service, launch_disabled)
 from terminal_proxy import (install_shell_hook, sync_terminal_proxy,
                             terminal_proxy_summary, uninstall_shell_hook)
 from updater import check_for_updates, install_update
@@ -440,7 +440,7 @@ class Api:
             if not path.exists():
                 return False
             out = subprocess.run(["launchctl", "print-disabled", "gui/%d" % os.getuid()], capture_output=True, text=True, timeout=3).stdout
-            return '"com.zihan.proxygate" => true' not in out
+            return not launch_disabled(out, "com.zihan.proxygate")
         except (OSError, subprocess.SubprocessError):
             return False
 

@@ -89,7 +89,7 @@ class MacRegistrationTests(unittest.TestCase):
         (second / "Contents/MacOS/ProxyGate").write_bytes(b"two")
         self.assertFalse(self.install.same_bundle(first, second))
 
-    def installation_case(self, source_same=False, health_failure=False, disabled=False):
+    def installation_case(self, source_same=False, health_failure=False, disabled=False, manual_gui=False):
         install = self.install
         app, source = self.root / "ProxyGate.app", self.root / "new.app"
         self.make_app(app, b"old"); self.make_app(source, b"old" if source_same else b"new")
@@ -112,6 +112,10 @@ class MacRegistrationTests(unittest.TestCase):
                 if args[0] == "ditto":
                     shutil.copytree(args[1], args[2])
                 out = ""
+                if manual_gui and args[:2] == ["launchctl", "print"] and args[-1].endswith("/com.zihan.proxygate"):
+                    return Mock(returncode=113, stdout="")
+                if args[:2] == ["launchctl", "print-disabled"] and manual_gui:
+                    out = '"com.zihan.proxygate" => disabled\n"com.zihan.proxy-gate" => enabled'
                 if args[:2] == ["launchctl", "print-disabled"] and disabled:
                     out = '\"com.zihan.proxygate\" => true'
                 if args[0] == "curl":
@@ -155,6 +159,16 @@ class MacRegistrationTests(unittest.TestCase):
         app, data, output, commands = self.installation_case(health_failure=True)
         self.assertEqual((app / "Contents/MacOS/ProxyGate").read_bytes(), b"old")
         self.assertEqual(len(commands), 6)
+
+    def test_manual_gui_is_left_unregistered_on_upgrade(self):
+        app, _, _, commands = self.installation_case(manual_gui=True)
+        self.assertEqual((app / "Contents/MacOS/ProxyGate").read_bytes(), b"new")
+        self.assertEqual([c[-1].split("/")[-1] for c in commands], [self.install.LABELS[i] for i in (0, 2)])
+
+    def test_manual_gui_is_not_registered_on_rollback(self):
+        app, _, _, commands = self.installation_case(manual_gui=True, health_failure=True)
+        self.assertEqual((app / "Contents/MacOS/ProxyGate").read_bytes(), b"old")
+        self.assertEqual([c[-1].split("/")[-1] for c in commands], [self.install.LABELS[i] for i in (0, 2, 0, 2)])
 
     def test_disabled_startup_is_not_enabled_or_modified(self):
         app, data, output, commands = self.installation_case(disabled=True)
