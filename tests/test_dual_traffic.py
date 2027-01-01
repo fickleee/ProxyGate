@@ -63,12 +63,29 @@ class DualTrafficTests(unittest.TestCase):
         self.assertFalse(self.gate._tunnels)
         self.assertEqual(self.gate.forwarding["active"], 0)
         self.assertEqual(self.gate.forwarding["io_errors"], 0)
+        self.assertNotIn("_tunnel", self.gate.recent_flows[-1])
         self.assertNotIn("_transfer", self.gate.recent_flows[-1])
         self.meter.flush()
         self.meter.flush()
         report = get_traffic(self.root)
         self.assertEqual(report["backends"], [{"name": backend, "up": up, "down": down}])
         self.assertEqual(report["destinations"][0]["name"], "relay.test")
+
+    def test_windows_wait_rechecks_eviction_but_keeps_idle_tunnels(self):
+        ready = Mock()
+        tunnel = {"evicted": False}
+        ready.select.side_effect = [[], [], ["ready"]]
+        self.assertEqual(Gateway._wait_for_io(ready, tunnel), ["ready"])
+        self.assertEqual(ready.select.call_count, 3)
+
+        def switched(timeout):
+            self.assertLessEqual(timeout, 0.5)
+            tunnel["evicted"] = True
+            return []
+
+        ready.select.side_effect = switched
+        self.assertEqual(Gateway._wait_for_io(ready, tunnel), [])
+        self.assertEqual(ready.select.call_count, 4)
 
     def test_live_delta_and_region_eviction_settle_once_on_original_backend(self):
         with patch("proxygate_core.socket.create_connection", return_value=self.outlet):

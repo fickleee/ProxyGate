@@ -1689,8 +1689,11 @@ class Gateway:
                     flow["connect_ms"] = round((time.monotonic() - start) * 1000, 1)
                     if self.traffic is not None:
                         flow["_transfer"] = self.traffic.begin(flow, client, upstream, p, backend_name)
+                    if os.name == "nt":
+                        flow["_tunnel"] = tunnel_entry
                     self._pump(client, upstream, flow, start)
                 finally:
+                    flow.pop("_tunnel", None)
                     with self._lock:
                         if tunnel_key is not None:
                             self._tunnels.pop(tunnel_key, None)
@@ -1752,6 +1755,22 @@ class Gateway:
                 del self.recent_flows[:-32]
 
     @staticmethod
+    def _wait_for_io(ready, tunnel):
+        if tunnel is None:
+            return ready.select(IDLE_TIMEOUT)
+        # Windows shutdown from another thread may leave select blocked.
+        # Recheck eviction without shortening a healthy tunnel's idle timeout.
+        deadline = time.monotonic() + IDLE_TIMEOUT
+        while not tunnel["evicted"]:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            events = ready.select(min(0.5, left))
+            if events:
+                return events
+        return []
+
+    @staticmethod
     def _pump(client, upstream, flow=None, start=None):
         if flow is None:
             flow, start = {}, time.monotonic()
@@ -1779,7 +1798,7 @@ class Gateway:
                     elif events:
                         ready.register(sock, events)
                 flow["stage"] = "等待收发"
-                events = ready.select(IDLE_TIMEOUT)
+                events = Gateway._wait_for_io(ready, flow.get("_tunnel"))
                 if not events:
                     flow["stage"] = "空闲超时"
                     return
