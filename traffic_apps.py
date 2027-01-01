@@ -13,7 +13,11 @@ def _app_name(path):
     name = leaf.casefold()
     if name in ("proxybridge", "com.interceptsuite.proxybridge.extension"):
         return "ProxyBridge 中转"
-    if name in ("codex", "codex-cli", "codex-code-mode-host") or name.startswith("codex ("):
+    if name.startswith("codex helper"):
+        return "Codex Helper"
+    if name.startswith("codex ("):
+        return "Codex 桌面"
+    if name in ("codex", "codex-cli", "codex-code-mode-host"):
         return "Codex"
     if name == "agy" or name.startswith("agy-desktop-"):
         return "Antigravity"

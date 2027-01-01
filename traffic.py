@@ -8,6 +8,7 @@ import time
 
 from traffic_apps import resolve_apps
 from traffic_categories import classify, inferred_app
+from traffic_codex import gateway_breakdown
 from traffic_routes import resolve_routes
 from traffic_tls import MAX_PREFIX, client_hello_name
 
@@ -299,6 +300,7 @@ def get_traffic(folder, period=7, day="", app="", category="", backend=""):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("BEGIN")
         started, updated = db.execute("SELECT started,updated FROM collection WHERE id=1").fetchone()
+        codex = gateway_breakdown(db, str(first), str(last))
         sql = "SELECT hour,app,destination,backend,route,up,down FROM usage WHERE hour>=? AND hour<?"
         args = [str(first), str(last + timedelta(days=1))]
         if backend:
@@ -341,7 +343,7 @@ def get_traffic(folder, period=7, day="", app="", category="", backend=""):
     ranked = {key: _rank(table) for key, table in groups.items()}
     for item in ranked["destinations"]:
         item["category"] = target_categories[item["name"]]
-    return dict(ok=True, started_at=started, updated_at=updated, error="", coverage=coverage,
+    return dict(ok=True, started_at=started, updated_at=updated, error="", coverage=coverage, codex=codex,
                 up=sum(v[0] for v in days.values()), down=sum(v[1] for v in days.values()),
                 days=[dict(date=k, up=u, down=d) for k,(u,d) in days.items()],
                 hours=[dict(hour=k, up=u, down=d) for k,(u,d) in hours.items()],

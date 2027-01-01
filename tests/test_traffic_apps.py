@@ -95,6 +95,8 @@ class TrafficAppsTests(unittest.TestCase):
     def test_names_preserve_real_intermediary_without_paths(self):
         cases = {
             "/Applications/ChatGPT.app/Contents/bin/codex": "Codex",
+            "/Applications/Codex.app/Contents/MacOS/Codex (Aperitif)": "Codex 桌面",
+            "/Applications/Codex.app/Contents/Frameworks/Codex Helper.app/Contents/MacOS/Codex Helper": "Codex Helper",
             "/Applications/Antigravity.app/Contents/Resources/bin/language_server": "Antigravity",
             "/Users/private/.local/bin/agy": "Antigravity",
             "/Applications/Google Chrome.app/Frameworks/Google Chrome Helper.app/bin/helper": "Chrome",

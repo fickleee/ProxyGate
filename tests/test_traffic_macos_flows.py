@@ -37,6 +37,14 @@ class MacFlowTests(unittest.TestCase):
                 self.assertEqual(parse(row(1, OPEN), row(2, CLOSE, **mismatch)), [])
                 self.assertEqual(parse(row(1, OPEN, **mismatch), row(2, CLOSE)), [])
 
+    def test_only_helper_is_a_remote_candidate(self):
+        for name, expected in [("com.openai.codex.helper", "Codex Helper"),
+                               ("com.openai.codex.helper.plugin", "Codex Helper"),
+                               ("com.openai.codex.cli", "Codex"),
+                               ("com.openai.codex.helperx", "Codex")]:
+            opened = OPEN.replace("com.google.Chrome.helper", name)
+            self.assertEqual(parse(row(1,opened),row(2,CLOSE))[0][2],expected)
+
     def test_only_complete_streams_in_interval(self):
         for events in ([row(0, OPEN), row(2, CLOSE)], [row(1, OPEN), row(10, CLOSE)],
                        [row(1, OPEN.replace("stream", "datagram")), row(2, CLOSE)],

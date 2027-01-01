@@ -155,8 +155,14 @@ class Api:
                 try:
                     dates = report["days"]
                     report["source"] = self._source.report(dates[0]["date"], dates[-1]["date"])
+                    report["codex"].update(report["source"].pop("codex", {}))
+                    if not report["codex"]["error"]:
+                        report["codex"]["error"] = report["source"].get("error", "")
                 except Exception:
                     report["source"] = {"error": "暂时无法读取扩展汇总。"}
+                    report["codex"]["error"] = report["source"]["error"]
+            elif report["ok"]:
+                report["codex"]["error"] = "主动远控明细需要 Mac 上的 ProxyBridge 扩展和 Codex 桌面日志。"
             return report
         except Exception:
             return {"ok": False, "error": "无法读取流量记录，请稍后重试"}
@@ -635,6 +641,12 @@ def collect_native_smoke(api, report):
                 "document.getElementById('traffic-rows').textContent.includes('proxygate.smoke')")
         _window.run_js("document.querySelector('[data-period=\"1\"]').click(); trafficView.load(true)")
         wait_js("document.querySelectorAll('#traffic-chart [data-slot]').length === 24")
+        _window.run_js("document.getElementById('traffic-codex-button').click()")
+        wait_js("document.getElementById('traffic-codex').offsetWidth > 0 && "
+                "document.getElementById('traffic-codex-breakdown').textContent.includes('被控后台') && "
+                "document.getElementById('traffic-codex-remote').textContent === '—'")
+        _window.run_js("document.getElementById('traffic-overview-button').click()")
+        wait_js("document.getElementById('traffic-content').offsetWidth > 0")
         _window.run_js("document.getElementById('nav-proxies').click()")
         assert _window.evaluate_js("document.title") == "ProxyGate"
         assert _window.evaluate_js("document.getElementById('version') === null")
@@ -849,7 +861,7 @@ def main():
     def background():
         if IS_MAC and LEGACY_DIR and (LEGACY_DIR / "chatgpt-proxybridge.pbprofile").exists():
             from traffic_source import SourceComparison
-            api._source = SourceComparison(DATA_DIR)
+            api._source = SourceComparison(DATA_DIR, Path.home() / "Library/Logs/com.openai.codex")
             threading.Thread(target=api._source.run, name="source-comparison", daemon=True).start()
 
         def watch_reopen():

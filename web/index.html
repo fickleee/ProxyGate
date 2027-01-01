@@ -13,15 +13,21 @@
 <details><summary>运行日志</summary><pre id="logs">暂无日志</pre></details></section>
 <section id="page-traffic" class="hidden" aria-labelledby="traffic-title">
   <header>
-    <h1 id="traffic-title">流量统计</h1>
+    <div class="traffic-title-group">
+      <h1 id="traffic-title">流量统计</h1>
+      <div class="traffic-controls" id="traffic-views" role="group" aria-label="统计视图">
+        <button id="traffic-overview-button" aria-pressed="true" aria-controls="traffic-content">总览</button>
+        <button id="traffic-codex-button" aria-pressed="false" aria-controls="traffic-codex">Codex</button>
+      </div>
+    </div>
     <div class="traffic-controls" id="traffic-periods" role="group" aria-label="统计日期">
       <button data-period="1">今天</button><button data-period="yesterday">昨天</button>
       <button data-period="7" aria-pressed="true">近 7 天</button><button data-period="30">近 30 天</button>
       <input id="traffic-date" type="date" aria-label="查看指定日期">
     </div>
   </header>
-  <div class="traffic-scope">
-    <span>本机网关 TCP（含自检）及已启用的远控采样。扣量以服务商为准。</span>
+  <div class="traffic-scope" id="traffic-overview-scope">
+    <span>本机网关 TCP（含自检）及已启用的被控后台采样。扣量以服务商为准。</span>
     <span id="traffic-record"></span>
   </div>
   <div class="hidden" id="traffic-filters" role="group" aria-label="当前筛选">
@@ -31,6 +37,38 @@
     <button id="traffic-clear">清除筛选</button>
   </div>
   <div id="traffic-message" role="status" class="hidden"></div>
+  <section id="traffic-codex" class="hidden" aria-label="Codex 流量">
+    <div class="traffic-scope">
+      <span><span id="traffic-codex-period"></span>　仅按日期统计。不同来源可能重叠，请勿相加。</span>
+      <span id="traffic-codex-record"></span>
+    </div>
+    <div class="note hidden" role="status" id="traffic-codex-status"></div>
+    <table id="traffic-codex-breakdown" aria-label="Codex 四类流量及统计依据">
+      <tbody>
+        <tr><th scope="row">本地任务</th><td id="traffic-codex-local"></td>
+          <td>按网关直接识别的本机 Codex 请求估算，可能包含后台任务。</td></tr>
+        <tr><th scope="row">主动远控</th><td id="traffic-codex-remote"></td>
+          <td>Mac 控制其他设备。按握手时间与扩展记录唯一匹配，连接结束后估算。</td></tr>
+        <tr><th scope="row">被控后台</th><td id="traffic-codex-hosted"></td>
+          <td>37482 入口采样，可能包含其他后台请求，也可能漏计。</td></tr>
+      </tbody>
+      <tbody>
+        <tr><th scope="rowgroup" rowspan="2">其他未确认</th><td id="traffic-codex-other"></td>
+          <td>扩展中未匹配到主动远控的 Codex 记录。</td></tr>
+        <tr><td id="traffic-codex-other-gateway"></td><td>网关中用途未确认的 Codex 记录。</td></tr>
+      </tbody>
+    </table>
+    <div class="section-head">
+      <h2 id="traffic-codex-sessions-title">主动远控明细</h2>
+      <span id="traffic-codex-count" class="traffic-scope"></span>
+    </div>
+    <div class="traffic-scope" id="traffic-codex-hint">按本地结束日归属，结束时间未知时按握手日。握手后 60 秒内的历史响应不与流量相加。横线表示未知或未采集。</div>
+    <table id="traffic-codex-sessions" aria-labelledby="traffic-codex-sessions-title">
+      <thead><tr><th>开始</th><th>结束</th><th>时长</th><th>连接类型</th><th>网络流量</th><th>历史响应</th></tr></thead>
+      <tbody id="traffic-codex-rows"></tbody>
+    </table>
+    <button class="quiet hidden" id="traffic-codex-more"></button>
+  </section>
   <div id="traffic-content" class="hidden">
     <div class="traffic-overview">
       <div><span id="traffic-range">收发合计</span><strong id="traffic-total"></strong></div>

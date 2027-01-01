@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 STATE_HEARTBEAT = 5.0
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4

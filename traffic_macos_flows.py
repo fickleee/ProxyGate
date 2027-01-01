@@ -78,7 +78,10 @@ def _parse(lines, start, end, pending):
             continue
         opened = _OPEN.fullmatch(msg[2])
         if opened:
-            pending[key] = stamp, _app(opened[1]), _destination(opened[2], opened[3])
+            identifier = opened[1].strip().casefold()
+            helper = identifier == "com.openai.codex.helper" or identifier.startswith("com.openai.codex.helper.")
+            app = "Codex Helper" if helper else _app(opened[1])
+            pending[key] = stamp, app, _destination(opened[2], opened[3])
             if len(pending) > _LIMIT:
                 pending.pop(next(iter(pending)))
             continue

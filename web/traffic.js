@@ -9,6 +9,7 @@ const trafficView = (() => {
   const filters = {app:'', category:'', backend:''};
   let range = '7', day = '', dimension = 'apps', limit = 10;
   let sourceApp = '', sourceLimit = 5, domainLimit = 5;
+  let codexMode = false, sessionLimit = 10;
   let data, timer, revision = 0, fetching = false;
 
   function bytes(n) {
@@ -19,6 +20,11 @@ const trafficView = (() => {
   }
 
   function controls() {
+    elem('overview-button').setAttribute('aria-pressed', String(!codexMode));
+    elem('codex-button').setAttribute('aria-pressed', String(codexMode));
+    elem('overview-scope').classList.toggle('hidden', codexMode);
+    elem('content').classList.toggle('hidden', !data || codexMode);
+    elem('codex').classList.toggle('hidden', !data || !codexMode);
     for (const b of elem('periods').querySelectorAll('button'))
       b.setAttribute('aria-pressed', String(b.dataset.period === range));
     for (const b of elem('dimensions').querySelectorAll('button'))
@@ -26,7 +32,7 @@ const trafficView = (() => {
     elem('date').classList.toggle('active', Boolean(day));
     const active = Object.keys(filters).filter(k => filters[k]);
     const description = k => labels[k] + ' · ' + filters[k];
-    elem('filters').classList.toggle('hidden', !active.length);
+    elem('filters').classList.toggle('hidden', codexMode || !active.length);
     for (const b of elem('filters').querySelectorAll('[data-remove]')) {
       const k = b.dataset.remove;
       b.classList.toggle('hidden', active.length < 2 || !filters[k]);
@@ -56,10 +62,10 @@ const trafficView = (() => {
       apps: [
         !filters.app && '点应用看目的地。',
         pending && pending + (relay && inferred ? '（可能重叠）。' : '。'),
-        data.apps.some(r => r.name === 'Codex 远控（采样）') && '远控按入口采样，可能漏计。'
+        data.apps.some(r => r.name === 'Codex 远控（采样）') && '被控后台按入口采样，可能漏计。'
       ].filter(Boolean).join(''),
       categories: '按用途归类。' + (filters.category ? '' : '点分类看目的地，可叠加应用和出口筛选。'),
-      destinations: '历史「IP 地址」无法还原域名。远控采样不采集域名。',
+      destinations: '历史「IP 地址」无法还原域名。被控后台采样不采集域名。',
       backends: '按连接实际使用的出口汇总。' + (filters.backend ? '' : '点出口看目的地。'),
       routes: '直连表示代理软件选择了直连，未识别表示未匹配到节点。节点倍率不参与合计。'
     };
@@ -82,6 +88,8 @@ const trafficView = (() => {
         label = '<button class="app-link" data-' + key + '="' + label + '">' + label + ' ›</button>';
       if (dimension === 'destinations' && r.category)
         label += '<span class="traffic-category">' + esc(r.category) + '</span>';
+      if (r.name === 'Codex 远控（采样）' || r.name === 'Clash · Codex 远控 · 37482')
+        label += '<span class="traffic-category">仅被控后台</span>';
       return '<tr><td>' + label + '<i class="share" style="width:' + share + '%"></i></td>' +
         '<td>' + bytes(r.down) + '</td><td>' + bytes(r.up) + '</td><td>' + bytes(volume(r)) + '</td>' +
         '<td>' + esc(percent(volume(r), total)) + '</td></tr>';
@@ -197,6 +205,56 @@ const trafficView = (() => {
       elem('source-more').textContent = '再显示 ' + Math.min(10, apps.length - sourceLimit) + ' 个应用';
   }
 
+  const measured = value => value == null ? '—' : bytes(value);
+  const detail = text => '<span class="session-detail">' + esc(text) + '</span>';
+
+  function localTime(seconds) {
+    if (!seconds) return '—';
+    const date = new Date(seconds * 1000);
+    return [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join(':') +
+      detail(shortDate(dateKey(date)));
+  }
+
+  function sessionRow(s, updated) {
+    // A null end is open at sampling time. Zero means the end was never observed.
+    const open = s.end === null;
+    const end = open ? updated : s.end;
+    const elapsed = Math.floor(end - s.start);
+    const duration = s.start && end && elapsed >= 0 ?
+      [Math.floor(elapsed / 3600), Math.floor(elapsed / 60) % 60, elapsed % 60].map(pad).join(':') : '—';
+    const kind = s.reconnect == null ? '未知' : s.reconnect ? '重连' : '连接';
+    const attempts = s.attempts == null ? '' : detail('尝试 ' + s.attempts + ' 次');
+    const history = [s.history_count != null && s.history_count + ' 次', s.partial && '不足 60 秒']
+      .filter(Boolean).join(' · ');
+    return '<tr><td>' + localTime(s.start) + '</td><td>' +
+      (open ? '未关闭' + detail('采样时') : s.end ? localTime(s.end) : '未知') +
+      '</td><td>' + duration + (open && duration !== '—' ? detail('截至采样') : '') +
+      '</td><td>' + kind + attempts + '</td><td>' + (open ? '待结算' : measured(s.bytes)) +
+      '</td><td>' + measured(s.history_bytes) + (history ? detail(history) : '') + '</td></tr>';
+  }
+
+  function showCodex() {
+    if (!data || !codexMode) return;
+    const c = data.codex || {error:'当前版本暂无 Codex 分类记录。'};
+    const status = elem('codex-status');
+    status.textContent = c.error || '';
+    status.classList.toggle('hidden', !c.error);
+    elem('codex-record').textContent = c.updated_at ? stamp(c.updated_at) + ' 更新' : '';
+    for (const key of ['local','remote','hosted','other','other_gateway'])
+      elem('codex-' + key.replace('_','-')).textContent = measured(c[key]);
+    elem('codex-count').textContent = !c.updated_at ? '' : [
+      c.session_count != null && c.session_count + ' 次连接',
+      c.reconnects != null && '其中确认重连 ' + c.reconnects + ' 次'
+    ].filter(Boolean).join(' · ');
+    const sessions = c.sessions || [];
+    const html = sessions.slice(0, sessionLimit).map(s => sessionRow(s, c.updated_at)).join('');
+    replaceContent(elem('codex-rows'), html ||
+      '<tr><td class="empty" colspan="6">该时段暂无主动远控记录</td></tr>');
+    const more = sessions.length - sessionLimit;
+    elem('codex-more').classList.toggle('hidden', more <= 0);
+    if (more > 0) elem('codex-more').textContent = '再显示 ' + Math.min(20, more) + ' 次连接';
+  }
+
   function render(result) {
     data = result;
     const {days, started_at, updated_at} = data;
@@ -208,6 +266,7 @@ const trafficView = (() => {
       shortDate(days[0].date) + ' – ' + shortDate(days[days.length - 1].date);
     elem('range').textContent = period + ' 收发合计';
     elem('source-period').textContent = period;
+    elem('codex-period').textContent = period;
     elem('total').textContent = bytes(volume(data));
     elem('up').textContent = bytes(data.up);
     elem('down').textContent = bytes(data.down);
@@ -216,7 +275,7 @@ const trafficView = (() => {
     showChart();
     showRows();
     showSource();
-    elem('content').classList.remove('hidden');
+    showCodex();
     elem('content').dataset.loaded = 'true';
   }
 
@@ -258,7 +317,6 @@ const trafficView = (() => {
     data = null;
     limit = 10;
     controls();
-    elem('content').classList.add('hidden');
     elem('content').dataset.loaded = 'false';
     message('正在读取流量…');
     load();
@@ -276,9 +334,13 @@ const trafficView = (() => {
     range = period;
     sourceApp = '';
     sourceLimit = domainLimit = 5;
+    sessionLimit = 10;
     elem('date').value = day = selected;
     reset();
   }
+  elem('overview-button').onclick = () => { codexMode = false; controls(); };
+  elem('codex-button').onclick = () => { codexMode = true; controls(); showCodex(); };
+  elem('codex-more').onclick = () => { sessionLimit += 20; showCodex(); };
   elem('periods').onclick = e => {
     if (e.target.dataset.period) chooseDate(e.target.dataset.period);
   };
