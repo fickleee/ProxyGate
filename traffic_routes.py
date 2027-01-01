@@ -52,7 +52,7 @@ def _connections(secret):
         conn.close()
 
 
-def _match(connections, pairs):
+def _match(connections, pairs, targets=None):
     routes = {}
     if not isinstance(connections, list):
         return routes
@@ -72,16 +72,24 @@ def _match(connections, pairs):
         if (pair in pairs and 0 < len(label) <= 128 and "://" not in label
                 and "@" not in label and not any(ord(c) < 32 for c in label)):
             routes[pair] = "直连" if label == "DIRECT" else label
+            if targets is not None:
+                for key in ("host", "sniffHost"):
+                    host = meta.get(key)
+                    if (isinstance(host, str) and len(host) <= 253 and
+                            re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.?", host)
+                            and not re.fullmatch(r"[0-9.]+", host)):
+                        targets[pair] = host.encode("ascii")
+                        break
     return routes
 
 
-def resolve_routes(pairs: set[tuple[int, int]]) -> dict[tuple[int, int], str]:
+def resolve_routes(pairs: set[tuple[int, int]], targets=None) -> dict[tuple[int, int], str]:
     """Only report confirmed (upstream source port, Clash listener) matches."""
     if not pairs or sys.platform != "darwin":
         return {}
     try:
         ports, secret = _settings()
         candidates = {p for p in pairs if p[1] in ports}
-        return _match(_connections(secret), candidates) if candidates else {}
+        return _match(_connections(secret), candidates, targets) if candidates else {}
     except (OSError, ValueError, http.client.HTTPException, RecursionError):
         return {}

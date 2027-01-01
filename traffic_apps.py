@@ -44,13 +44,34 @@ def _mac_owners(text, pairs):
     return owners
 
 
-def _mac_apps(pairs):
+def _netstat_owners(text, pairs):
+    # macOS may omit a system extension's sockets from a user's lsof output.
+    # Match both loopback ports and resolve the full executable separately.
+    owners = {}
+    for line in text.splitlines():
+        fields = line.split(None, 10)
+        if len(fields) < 11 or fields[0] != "tcp4" or fields[5] != "ESTABLISHED":
+            continue
+        ports = [re.fullmatch(r"127\.0\.0\.1\.(\d{1,5})", f) for f in fields[3:5]]
+        if not all(ports):
+            continue
+        pair = int(ports[0][1]), int(ports[1][1])
+        pid = re.match(r".+?:(\d{1,9})(?:\s|$)", fields[10])
+        if pair in pairs and pid and int(pid[1]) > 0:
+            owners[pair] = int(pid[1])
+    return owners
+
+
+def _mac_apps(pairs, retry=False):
     ports = ",".join(str(port) for port in sorted({dst for _, dst in pairs}))
-    result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-iTCP@127.0.0.1:" + ports,
-                             "-sTCP:ESTABLISHED", "-Fpn"],
+    command = (["/usr/sbin/netstat", "-anv", "-p", "tcp"] if retry else
+               ["/usr/sbin/lsof", "-nP", "-a", "-iTCP@127.0.0.1:" + ports,
+                "-sTCP:ESTABLISHED", "-Fpn"])
+    result = subprocess.run(command,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=1, check=True)
-    owners = _mac_owners(result.stdout.decode(errors="replace"), pairs)
+    parser = _netstat_owners if retry else _mac_owners
+    owners = parser(result.stdout.decode(errors="replace"), pairs)
     proc_pidpath = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath
     buf = ctypes.create_string_buffer(4096)
     names = {}
@@ -111,13 +132,13 @@ def _windows_apps(pairs):
     return {pair: names[pid] for pair, pid in owners.items() if names.get(pid)}
 
 
-def resolve_apps(pairs: set[tuple[int, int]]) -> dict[tuple[int, int], str]:
+def resolve_apps(pairs: set[tuple[int, int]], retry=False) -> dict[tuple[int, int], str]:
     """Resolve (client source port, gateway listen port) in one local snapshot."""
     if not pairs:
         return {}
     try:
         if sys.platform == "darwin":
-            return _mac_apps(pairs)
+            return _mac_apps(pairs, retry)
         if sys.platform == "win32":
             return _windows_apps(pairs)
     except (OSError, subprocess.SubprocessError, AttributeError, ValueError, OverflowError):

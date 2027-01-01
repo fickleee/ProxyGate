@@ -17,6 +17,15 @@ def connection(node="美国 AI【3x】", **fields):
 
 
 class TrafficRouteTests(unittest.TestCase):
+    def test_only_take_hostname_from_the_matched_connection(self):
+        targets = {}
+        for host in ("not a host", "127.0.0.1", "::1", "test.org/p", "x@y", None):
+            routes._match([connection(host=host)], {PAIR}, targets)
+        self.assertEqual(targets, {})
+        routes._match([connection(host="1.1.1.1", sniffHost="api.example.org"),
+                       connection(host="other.org", sourcePort="1234")], {PAIR}, targets)
+        self.assertEqual(targets, {PAIR: b"api.example.org"})
+
     def test_match_both_ports_and_only_loopback_tcp(self):
         other = (51785, 37481)
         rows = [connection(), connection("DIRECT", sourcePort=51785, inboundPort=37481),

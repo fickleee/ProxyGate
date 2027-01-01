@@ -4,13 +4,11 @@ const trafficView = (() => {
   const dateKey = d => [d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join('-');
   const shortDate = s => s.slice(5).replace('-', '/');
   const volume = row => row.up + row.down;
-  const hints = {
-    apps: '选择应用可查看它的目的地。中转进程或短连接有时无法识别原应用。',
-    destinations: '按连接的首个目标域名汇总。数字地址统一显示为「IP 地址」，无法解析的目标计入未识别。',
-    backends: '按连接实际使用的本地代理软件汇总。切换出口后，旧连接仍计入原出口。',
-    routes: '直连指代理软件选择了直连。未识别表示没有匹配到节点。节点名中的倍率不参与合计。'
-  };
-  let range = '7', day = '', app = '', dimension = 'apps', limit = 10;
+  const filterKeys = {apps:'app', categories:'category', backends:'backend'};
+  const labels = {app:'应用', category:'分类', backend:'出口'};
+  const filters = {app:'', category:'', backend:''};
+  let range = '7', day = '', dimension = 'apps', limit = 10;
+  let sourceApp = '', sourceLimit = 5, domainLimit = 5;
   let data, timer, revision = 0, fetching = false;
 
   function bytes(n) {
@@ -26,8 +24,46 @@ const trafficView = (() => {
     for (const b of elem('dimensions').querySelectorAll('button'))
       b.setAttribute('aria-pressed', String(b.dataset.dimension === dimension));
     elem('date').classList.toggle('active', Boolean(day));
-    elem('clear').textContent = app + '  ×  清除筛选';
-    elem('clear').classList.toggle('hidden', !app);
+    const active = Object.keys(filters).filter(k => filters[k]);
+    const description = k => labels[k] + ' · ' + filters[k];
+    elem('filters').classList.toggle('hidden', !active.length);
+    for (const b of elem('filters').querySelectorAll('[data-remove]')) {
+      const k = b.dataset.remove;
+      b.classList.toggle('hidden', active.length < 2 || !filters[k]);
+      b.textContent = description(k) + ' ×';
+      b.setAttribute('aria-label', '移除' + description(k) + '筛选');
+    }
+    elem('clear').textContent = active.length === 1 ? description(active[0]) + ' × 清除筛选' : '清除全部';
+  }
+
+  const shareOf = (amount, total) => total ? Math.min(100, 100 * amount / total) : 0;
+  function percent(amount, total) {
+    const pct = shareOf(amount, total);
+    if (pct > 0 && pct < .1) return '<0.1%';
+    if (pct > 99.9 && pct < 100) return '>99.9%';
+    return pct.toFixed(pct % 1 ? 1 : 0) + '%';
+  }
+
+  function explain(total) {
+    const {named, identified, relay, inferred} = data.coverage;
+    elem('coverage').textContent = total ?
+      '有域名 ' + percent(named, total) + '　应用已确认 ' + percent(identified, total) : '';
+    const pending = [
+      relay && '中转待确认 ' + percent(relay, total),
+      inferred && '应用推测 ' + percent(inferred, total)
+    ].filter(Boolean).join('，');
+    const hints = {
+      apps: [
+        !filters.app && '点应用看目的地。',
+        pending && pending + (relay && inferred ? '（可能重叠）。' : '。'),
+        data.apps.some(r => r.name === 'Codex 远控（采样）') && '远控按入口采样，可能漏计。'
+      ].filter(Boolean).join(''),
+      categories: '按用途归类。' + (filters.category ? '' : '点分类看目的地，可叠加应用和出口筛选。'),
+      destinations: '历史「IP 地址」无法还原域名。远控采样不采集域名。',
+      backends: '按连接实际使用的出口汇总。' + (filters.backend ? '' : '点出口看目的地。'),
+      routes: '直连表示代理软件选择了直连，未识别表示未匹配到节点。节点倍率不参与合计。'
+    };
+    elem('hint').textContent = hints[dimension];
   }
 
   function showRows() {
@@ -36,30 +72,34 @@ const trafficView = (() => {
     const rows = data[dimension];
     const name = elem('dimensions').querySelector('[aria-pressed="true"]').textContent;
     elem('column').textContent = name;
-    elem('hint').textContent = app && dimension === 'apps' ? '已按应用筛选，清除筛选可返回全部应用。' : hints[dimension];
     const total = volume(data);
+    explain(total);
+    const key = filterKeys[dimension];
     const html = rows.slice(0, limit).map(r => {
-      const share = total ? Math.min(100, 100 * volume(r) / total) : 0;
-      const label = dimension === 'apps' && !app
-        ? '<button class="app-link" data-app="' + esc(r.name) + '">' + esc(r.name) + ' ›</button>'
-        : esc(r.name);
+      const share = shareOf(volume(r), total);
+      let label = esc(r.name);
+      if (key && !filters[key])
+        label = '<button class="app-link" data-' + key + '="' + label + '">' + label + ' ›</button>';
+      if (dimension === 'destinations' && r.category)
+        label += '<span class="traffic-category">' + esc(r.category) + '</span>';
       return '<tr><td>' + label + '<i class="share" style="width:' + share + '%"></i></td>' +
         '<td>' + bytes(r.down) + '</td><td>' + bytes(r.up) + '</td><td>' + bytes(volume(r)) + '</td>' +
-        '<td>' + (share > 0 && share < .1 ? '&lt;0.1' : share.toFixed(1)) + '%</td></tr>';
+        '<td>' + esc(percent(volume(r), total)) + '</td></tr>';
     }).join('') || '<tr><td class="empty" colspan="5">该时段暂无流量记录</td></tr>';
     replaceContent(elem('rows'), html);
     elem('more').classList.toggle('hidden', rows.length <= limit);
     if (rows.length > limit) elem('more').textContent = '再显示 ' + Math.min(20, rows.length - limit) + ' 项';
   }
 
-  // Keep keyboard focus on the same application or time when totals change.
+  // Keep focus on the same item even when the ranking changes during a poll.
   function replaceContent(node, html) {
     if (node.lastHTML === html) return;
     const active = node.contains(document.activeElement) ? document.activeElement.dataset : null;
     node.innerHTML = node.lastHTML = html;
     if (active) {
-      const same = [...node.querySelectorAll('[data-app],[data-slot]')].find(el =>
-        el.dataset.app === active.app && el.dataset.slot === active.slot);
+      const key = ['sourceApp','moreDomains','date','slot',filterKeys[dimension]].find(k => active[k] != null);
+      const same = key && [...node.querySelectorAll('button,[data-slot]')].find(el =>
+        el.dataset[key] === active[key]);
       same?.focus({preventScroll:true});
     }
   }
@@ -102,6 +142,61 @@ const trafficView = (() => {
     elem('point').textContent = chart.querySelector('.slot:focus, .slot:hover')?.dataset.detail || chart.dataset.summary;
   }
 
+  function stamp(seconds) {
+    const d = new Date(seconds * 1000);
+    return shortDate(dateKey(d)) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  // Extension records are a separate sample. Group them locally, outside the gateway filters.
+  function showSource() {
+    const source = data?.source;
+    elem('source').classList.toggle('hidden', !source);
+    if (!source) return;
+    const {rows = [], total, named, started_at, updated_at, error} = source;
+    const status = elem('source-status');
+    status.textContent = error || (rows.length ? '' : updated_at ?
+      '该时段暂无已结束的连接记录' : '等待首次读取扩展记录…');
+    status.classList.toggle('note', Boolean(error));
+    status.classList.toggle('hidden', !status.textContent);
+    elem('source-record').textContent = [
+      started_at && stamp(started_at) + ' 起',
+      updated_at && stamp(updated_at) + ' 更新'
+    ].filter(Boolean).join(' · ');
+    elem('source-total').textContent = total ?
+      '扩展记录 ' + bytes(total) + '　有域名 ' + percent(named, total) : '';
+    elem('source-table').classList.toggle('hidden', !rows.length);
+
+    const groups = new Map();
+    for (const row of rows) {
+      const app = row.app || '未知应用';
+      if (!groups.has(app)) groups.set(app, {app, bytes:0, domains:[]});
+      const group = groups.get(app);
+      group.bytes += row.bytes;
+      group.domains.push(row);
+    }
+    const descending = (a,b) => b.bytes - a.bytes;
+    const apps = [...groups.values()].sort(descending);
+    const html = apps.slice(0, sourceLimit).map(group => {
+      const name = esc(group.app);
+      const open = sourceApp === group.app;
+      let html = '<tr><td colspan="3"><button class="app-link" data-source-app="' + name +
+        '" aria-expanded="' + open + '">' + name + '</button></td><td>' + bytes(group.bytes) + '</td></tr>';
+      if (!open) return html;
+      for (const row of group.domains.sort(descending).slice(0, domainLimit))
+        html += '<tr class="source-detail"><td></td><td>' + esc(row.destination || '未记录域名') +
+          '</td><td>' + esc(row.category || '未分类') + '</td><td>' + bytes(row.bytes) + '</td></tr>';
+      const more = group.domains.length - domainLimit;
+      if (more > 0)
+        html += '<tr class="source-detail"><td></td><td colspan="2"><button class="app-link" data-more-domains="' +
+          name + '">再显示 ' + Math.min(20, more) + ' 项</button></td><td></td></tr>';
+      return html;
+    }).join('');
+    replaceContent(elem('source-rows'), html);
+    elem('source-more').classList.toggle('hidden', apps.length <= sourceLimit);
+    if (apps.length > sourceLimit)
+      elem('source-more').textContent = '再显示 ' + Math.min(10, apps.length - sourceLimit) + ' 个应用';
+  }
+
   function render(result) {
     data = result;
     const {days, started_at, updated_at} = data;
@@ -109,19 +204,18 @@ const trafficView = (() => {
     oldest.setDate(oldest.getDate() - 29);
     elem('date').min = dateKey(oldest);
     elem('date').max = dateKey(new Date());
-    elem('range').textContent = (days.length === 1 ? shortDate(days[0].date) :
-      shortDate(days[0].date) + ' – ' + shortDate(days[days.length - 1].date)) + ' 收发合计';
+    const period = days.length === 1 ? shortDate(days[0].date) :
+      shortDate(days[0].date) + ' – ' + shortDate(days[days.length - 1].date);
+    elem('range').textContent = period + ' 收发合计';
+    elem('source-period').textContent = period;
     elem('total').textContent = bytes(volume(data));
     elem('up').textContent = bytes(data.up);
     elem('down').textContent = bytes(data.down);
-    const stamp = seconds => {
-      const d = new Date(seconds * 1000);
-      return shortDate(dateKey(d)) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-    };
     elem('record').textContent = started_at ? stamp(started_at) + ' 开始记录' +
       (updated_at ? ' · ' + stamp(updated_at) + ' 更新' : '') : '等待首次记录';
     showChart();
     showRows();
+    showSource();
     elem('content').classList.remove('hidden');
     elem('content').dataset.loaded = 'true';
   }
@@ -143,14 +237,14 @@ const trafficView = (() => {
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
       const args = [range === 'yesterday' || day ? 1 : Number(range),
-        range === 'yesterday' ? dateKey(yesterday) : day, app];
+        range === 'yesterday' ? dateKey(yesterday) : day, filters.app, filters.category, filters.backend];
       const reader = window.webkit?.messageHandlers?.proxyGateTraffic;
       const result = reader ? JSON.parse(await reader.postMessage(args)) :
         await window.pywebview.api.getTraffic(...args);
       if (current !== revision) return;
       if (result.ok) render(result);
       const warning = result.error || (result.ok ? '' : '暂时无法读取统计数据');
-      message(warning, warning);
+      message(warning || result.notice || '', warning);
     } catch {
       if (current === revision) message('流量读取失败，稍后自动重试。', true);
     } finally {
@@ -180,6 +274,8 @@ const trafficView = (() => {
 
   function chooseDate(period, selected = '') {
     range = period;
+    sourceApp = '';
+    sourceLimit = domainLimit = 5;
     elem('date').value = day = selected;
     reset();
   }
@@ -208,19 +304,38 @@ const trafficView = (() => {
     showRows();
   };
   elem('rows').onclick = e => {
-    const name = e.target.closest('[data-app]')?.dataset.app;
+    const key = filterKeys[dimension];
+    const name = key && e.target.closest('button')?.dataset[key];
     if (!name) return;
-    app = name;
+    filters[key] = name;
     dimension = 'destinations';
     reset();
     elem('clear').focus();
   };
+  elem('filters').onclick = e => {
+    const key = e.target.dataset.remove;
+    if (!key) return;
+    filters[key] = '';
+    reset();
+    elem('clear').focus();
+  };
   elem('clear').onclick = () => {
-    app = '';
+    for (const key of Object.keys(filters)) filters[key] = '';
     dimension = 'apps';
     reset();
+    (elem('periods').querySelector('[aria-pressed="true"]') || elem('date')).focus();
   };
   elem('more').onclick = () => { limit += 20; showRows(); };
+  elem('source-rows').onclick = e => {
+    const action = e.target.closest('button')?.dataset;
+    if (action?.sourceApp) {
+      sourceApp = sourceApp === action.sourceApp ? '' : action.sourceApp;
+      domainLimit = 5;
+    } else if (action?.moreDomains) domainLimit += 20;
+    else return;
+    showSource();
+  };
+  elem('source-more').onclick = () => { sourceLimit += 10; showSource(); };
   document.addEventListener('visibilitychange', poll);
   document.addEventListener('managervisibilitychange', poll);
   window.addEventListener('pywebviewready', poll);

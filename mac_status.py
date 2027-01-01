@@ -18,8 +18,8 @@ class StatusReader(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandl
         args = ()
         if str(message.name()) == "proxyGateTraffic":
             try:
-                period, day, app = message.body()
-                args = (int(period), str(day), str(app))
+                period, day, app, category, backend = message.body()
+                args = (int(period), str(day), str(app), str(category), str(backend))
             except (TypeError, ValueError):
                 reply(None, "无效的流量查询")
                 return

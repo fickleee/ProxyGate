@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 STATE_HEARTBEAT = 5.0
 CONNECT_TIMEOUT = 5
 FORWARD_TIMEOUT = 4
@@ -580,7 +580,7 @@ class Gateway:
                             if not chunk:
                                 flow["stage"] = "后端关闭" if sock is upstream else "客户端关闭"
                                 return
-                            if sock is client and transfer and transfer.destination is None:
+                            if sock is client and transfer and transfer.inspecting:
                                 transfer.inspect(chunk)
                             pending[peer[sock]] = memoryview(chunk)
                     except BlockingIOError:
@@ -735,6 +735,7 @@ class Gateway:
                     "terminal_synced_active": bool(self.terminal_synced_active),
                     "terminal_sync_error": self.terminal_sync_error,
                     "traffic_error": self.traffic.error if self.traffic else "",
+                    "traffic_hostname_lookup": self.traffic is not None,
                     "confirmation": copy.deepcopy(self.confirmation),
                     "degraded": bool(self.grace_until),
                     "paths": copy.deepcopy(self.paths),

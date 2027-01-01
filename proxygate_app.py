@@ -137,16 +137,26 @@ class WindowsCallbacks(dict):
 
 
 class Api:
-    def getTraffic(self, period=7, day="", app=""):
+    _source = None
+
+    def getTraffic(self, period=7, day="", app="", category="", backend=""):
         try:
-            report = get_traffic(DATA_DIR, period, day, app)
+            report = get_traffic(DATA_DIR, period, day, app, category, backend)
             status = read_status()
+            if status and not status.get("traffic_hostname_lookup"):
+                report["notice"] = "已按现有域名分类。新连接的域名补全将在网关下次启动后生效。"
             if status and status.get("traffic_error"):
                 report["error"] = status["traffic_error"]
             elif report["ok"] and (not status or not status.get("running")):
                 report["error"] = "网关未运行，当前显示历史记录"
             elif report["ok"] and time.time() - report["updated_at"] > 120:
                 report["error"] = "统计记录暂未更新"
+            if report["ok"] and self._source is not None:
+                try:
+                    dates = report["days"]
+                    report["source"] = self._source.report(dates[0]["date"], dates[-1]["date"])
+                except Exception:
+                    report["source"] = {"error": "暂时无法读取扩展汇总。"}
             return report
         except Exception:
             return {"ok": False, "error": "无法读取流量记录，请稍后重试"}
@@ -616,6 +626,13 @@ def collect_native_smoke(api, report):
         wait_js("document.getElementById('traffic-content').dataset.loaded === 'true'")
         _window.run_js("document.querySelector('[data-dimension=destinations]').click()")
         wait_js("document.getElementById('traffic-rows').textContent.includes('proxygate.smoke')")
+        wait_js("document.getElementById('traffic-coverage').textContent.includes('有域名')")
+        _window.run_js("document.querySelector('[data-dimension=categories]').click()")
+        wait_js("!!document.querySelector('#traffic-rows button[data-category=\"其他网站\"]')")
+        _window.run_js("document.querySelector('#traffic-rows button[data-category=\"其他网站\"]').click(); trafficView.load(true)")
+        wait_js("document.getElementById('traffic-content').dataset.loaded === 'true' && "
+                "document.getElementById('traffic-clear').textContent.includes('其他网站') && "
+                "document.getElementById('traffic-rows').textContent.includes('proxygate.smoke')")
         _window.run_js("document.querySelector('[data-period=\"1\"]').click(); trafficView.load(true)")
         wait_js("document.querySelectorAll('#traffic-chart [data-slot]').length === 24")
         _window.run_js("document.getElementById('nav-proxies').click()")
@@ -830,6 +847,11 @@ def main():
     _window.events.closing += closing
 
     def background():
+        if IS_MAC and LEGACY_DIR and (LEGACY_DIR / "chatgpt-proxybridge.pbprofile").exists():
+            from traffic_source import SourceComparison
+            api._source = SourceComparison(DATA_DIR)
+            threading.Thread(target=api._source.run, name="source-comparison", daemon=True).start()
+
         def watch_reopen():
             while not _quitting:
                 marker = DATA_DIR / "show.request"

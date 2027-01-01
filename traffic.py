@@ -7,7 +7,9 @@ import threading
 import time
 
 from traffic_apps import resolve_apps
+from traffic_categories import classify, inferred_app
 from traffic_routes import resolve_routes
+from traffic_tls import MAX_PREFIX, client_hello_name
 
 UNKNOWN = "未识别"
 RETENTION_DAYS = 30
@@ -34,7 +36,7 @@ def _target(data):
         pos = 2 + data[1]
         if len(data) < pos:
             return None
-        if data[2:pos] != b"\0":
+        if b"\0" not in data[2:pos]:
             return UNKNOWN
         req = data[pos:]
         if len(req) < 4:
@@ -42,10 +44,10 @@ def _target(data):
         if not req.startswith(b"\x05\x01\0"):
             return UNKNOWN
         if req[3] in (1, 4):
-            return "IP 地址"
+            return "IP 地址" if len(req) >= (10 if req[3] == 1 else 22) else None
         if req[3] != 3:
             return UNKNOWN
-        if len(req) < 5 or len(req) < 5 + req[4]:
+        if len(req) < 5 or len(req) < 7 + req[4]:
             return None
         return _domain(req[5:5 + req[4]])
     if not (65 <= data[0] <= 90):
@@ -61,7 +63,7 @@ def _target(data):
             return UNKNOWN
         target = target.split(b"//", 1)[1]
     # No URL parser cache: query strings and credentials must not outlive the request.
-    authority = re.split(rb"[/#?]", target, 1)[0].rsplit(b"@", 1)[-1]
+    authority = re.split(rb"[/#?]", target, maxsplit=1)[0].rsplit(b"@", 1)[-1]
     if authority.startswith(b"["):
         return "IP 地址"
     return _domain(authority.split(b":", 1)[0])
@@ -73,17 +75,75 @@ class Transfer:
         self.peer, self.upstream, self.backend = peer, upstream, backend
         self.app = self.route = UNKNOWN
         self.prefix = b""
+        self.inspecting = True
+        self._hello = None
+        self._headers = None
+        self._header_size = 0
         self.destination = None
         self.up = self.down = self.attempts = 0
 
     def inspect(self, chunk):
+        # This is observational. A bad or unsupported handshake must never tear down a relay.
+        if not self.inspecting or not chunk:
+            return
+        try:
+            self._inspect(chunk)
+        except Exception:
+            self.stop_inspecting()
+
+    def stop_inspecting(self):
+        self.inspecting = False
+        self.prefix = b""
+        self._hello = self._headers = None
+
+    def _inspect(self, chunk):
+        if self._hello is not None:
+            return self._inspect_tunnel(chunk)
         data = self.prefix + chunk[:1024 - len(self.prefix)]
         name = _target(data)
         if name is None and len(data) < 1024:
             self.prefix = data
+            return
+        original = self.prefix + chunk
+        self.prefix = b""
+        self.destination = name or UNKNOWN
+        if name != "IP 地址" or not data.startswith((b"CONNECT ", b"\x05")):
+            self.stop_inspecting()
+            return
+        self._hello = bytearray()
+        if data.startswith(b"\x05"):
+            start = 2 + data[1]
+            length = 7 + data[start+4] if data[start+3] == 3 else {1: 10, 4: 22}[data[start+3]]
+            self._inspect_tunnel(original[start+length:])
         else:
-            self.prefix = b""
-            self.destination = name or UNKNOWN
+            self._headers = b""
+            self._inspect_tunnel(original)
+
+    def _inspect_tunnel(self, chunk):
+        if self._headers is not None:
+            data = self._headers + chunk
+            end = re.search(rb"\r?\n\r?\n", data)
+            if not end:
+                self._header_size += len(chunk)
+                if self._header_size >= MAX_PREFIX:
+                    self.stop_inspecting()
+                    return
+                # Retain only line endings split across chunks, never header values.
+                self._headers = re.search(rb"[\r\n]{0,3}\Z", data[-3:])[0]
+                return
+            self._headers = None
+            chunk = data[end.end():]
+        if not chunk:
+            return
+        self._hello.extend(chunk[:MAX_PREFIX-len(self._hello)])
+        raw = client_hello_name(self._hello)
+        if raw is None and len(self._hello) < MAX_PREFIX:
+            return
+        if raw:
+            name = _domain(raw)
+            if name not in ("IP 地址", UNKNOWN):
+                self.destination = name
+        self.stop_inspecting()
 
 
 class TrafficMeter:
@@ -118,6 +178,7 @@ class TrafficMeter:
         return transfer
 
     def finish(self, transfer):
+        transfer.stop_inspecting()
         with self._lock:
             self._active.remove(transfer)
             self._collect(transfer, time.strftime("%Y-%m-%d %H"))
@@ -135,16 +196,26 @@ class TrafficMeter:
     def _identify(self):
         with self._lock:
             batch = [t for t in self._active if t.peer and t.attempts < 3 and
-                     (t.app == UNKNOWN or t.route == UNKNOWN)]
+                     (t.app == UNKNOWN or t.route == UNKNOWN or t.destination == "IP 地址")]
         if not batch:
             return
-        apps = resolve_apps({t.peer for t in batch if t.app == UNKNOWN})
-        routes = resolve_routes({t.upstream for t in batch if t.route == UNKNOWN})
+        missing = [t for t in batch if t.app == UNKNOWN]
+        apps = resolve_apps({t.peer for t in missing if t.attempts != 1})
+        retry = {t.peer for t in missing if t.attempts == 1}
+        if retry:
+            apps.update(resolve_apps(retry, retry=True))
+        targets = {}
+        routes = resolve_routes({t.upstream for t in batch if t.route == UNKNOWN or
+                                 t.destination in (None, UNKNOWN, "IP 地址")}, targets)
         with self._lock:
             for t in batch:
                 if t in self._active:
                     t.app = apps.get(t.peer, t.app)
                     t.route = routes.get(t.upstream, t.route)
+                    if t.destination in (UNKNOWN, "IP 地址") and t.upstream in targets:
+                        name = _domain(targets[t.upstream])
+                        if name not in (UNKNOWN, "IP 地址"):
+                            t.destination = name
                     t.attempts += 1
 
     def _run(self):
@@ -212,14 +283,16 @@ def _rank(counts):
             sorted(counts.items(), key=lambda item: (-sum(item[1]), item[0]))]
 
 
-def get_traffic(folder, period=7, day="", app=""):
-    if period not in (1, 7, 30) or not isinstance(app, str):
+def get_traffic(folder, period=7, day="", app="", category="", backend=""):
+    if period not in (1, 7, 30) or not all(isinstance(v, str) for v in (app, category, backend)):
         raise ValueError("无效的查询范围")
     last = date.fromisoformat(day) if day else date.today()
     first = last - timedelta(days=0 if day else period-1)
     days = {str(first+timedelta(days=i)): (0, 0) for i in range((last-first).days+1)}
     hours = {i: (0, 0) for i in range(24)} if first == last else {}
-    groups = {name: {} for name in ("apps", "destinations", "backends", "routes")}
+    groups = {name: {} for name in ("apps", "destinations", "backends", "routes", "categories")}
+    coverage = dict(named=0, identified=0, relay=0, inferred=0)
+    target_categories = {}
     path = folder / "traffic.sqlite3"
     if not path.exists():
         return {"ok": False, "error": "尚未收到网关统计，请检查网关是否运行"}
@@ -228,21 +301,48 @@ def get_traffic(folder, period=7, day="", app=""):
         started, updated = db.execute("SELECT started,updated FROM collection WHERE id=1").fetchone()
         sql = "SELECT hour,app,destination,backend,route,up,down FROM usage WHERE hour>=? AND hour<?"
         args = [str(first), str(last + timedelta(days=1))]
-        if app:
-            sql += " AND app=?"
-            args.append(app)
-        for hour, application, target, backend, route, up, down in db.execute(sql, args):
+        if backend:
+            sql += " AND backend=?"
+            args.append(backend)
+        for hour, owner, target, exit_name, route, up, down in db.execute(sql, args):
+            service = classify(target, owner)
+            if category and service != category:
+                continue
+            relay = owner == "ProxyBridge 中转"
+            identified = not relay and owner not in (UNKNOWN, "Codex 远控（采样）")
+            hint = inferred_app(target) if relay or owner == UNKNOWN else ""
+            application = owner
+            if hint:
+                application = hint + ("（中转推测）" if relay else "（推测）")
+            elif owner == UNKNOWN and target == "IP 地址":
+                application = "未识别（仅 IP）"
+            if app and app != application:
+                continue
+            total = up + down
+            if service not in ("IP 地址", "远控通道", UNKNOWN):
+                coverage["named"] += total
+            if identified:
+                coverage["identified"] += total
+            if relay:
+                coverage["relay"] += total
+            if hint:
+                coverage["inferred"] += total
+            if target_categories.setdefault(target, service) != service:
+                target_categories[target] = "按应用区分"
             u, d = days[hour[:10]]
             days[hour[:10]] = u+up, d+down
             if hours:
                 idx = int(hour[-2:])
                 u, d = hours[idx]
                 hours[idx] = u+up, d+down
-            for table, key in zip(groups.values(), (application, target, backend, route)):
+            for table, key in zip(groups.values(), (application, target, exit_name, route, service)):
                 u, d = table.get(key, (0, 0))
                 table[key] = u+up, d+down
-    return dict(ok=True, started_at=started, updated_at=updated, error="",
+    ranked = {key: _rank(table) for key, table in groups.items()}
+    for item in ranked["destinations"]:
+        item["category"] = target_categories[item["name"]]
+    return dict(ok=True, started_at=started, updated_at=updated, error="", coverage=coverage,
                 up=sum(v[0] for v in days.values()), down=sum(v[1] for v in days.values()),
                 days=[dict(date=k, up=u, down=d) for k,(u,d) in days.items()],
                 hours=[dict(hour=k, up=u, down=d) for k,(u,d) in hours.items()],
-                **{key: _rank(table) for key, table in groups.items()})
+                **ranked)

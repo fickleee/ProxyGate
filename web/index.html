@@ -21,10 +21,15 @@
     </div>
   </header>
   <div class="traffic-scope">
-    <span>本机经网关转发的 TCP 流量，含入口自检。套餐扣量以服务商为准。</span>
+    <span>本机网关 TCP（含自检）及已启用的远控采样。扣量以服务商为准。</span>
     <span id="traffic-record"></span>
   </div>
-  <button class="hidden" id="traffic-clear"></button>
+  <div class="hidden" id="traffic-filters" role="group" aria-label="当前筛选">
+    <button data-remove="app" class="hidden"></button>
+    <button data-remove="category" class="hidden"></button>
+    <button data-remove="backend" class="hidden"></button>
+    <button id="traffic-clear">清除筛选</button>
+  </div>
   <div id="traffic-message" role="status" class="hidden"></div>
   <div id="traffic-content" class="hidden">
     <div class="traffic-overview">
@@ -32,23 +37,44 @@
       <div><span><i class="traffic-down"></i>下载</span><strong id="traffic-down"></strong></div>
       <div><span><i class="traffic-up"></i>上传</span><strong id="traffic-up"></strong></div>
     </div>
-    <div id="traffic-point"></div>
+    <div class="traffic-scope traffic-chart-meta">
+      <span id="traffic-coverage"></span>
+      <span id="traffic-point"></span>
+    </div>
     <div id="traffic-chart" role="group" aria-label="每日流量"></div>
     <div class="section-head">
       <h2>流量明细</h2>
       <div class="traffic-controls" id="traffic-dimensions" role="group" aria-label="汇总方式">
         <button data-dimension="apps" aria-pressed="true">应用</button>
+        <button data-dimension="categories">分类</button>
         <button data-dimension="destinations">目的地</button>
         <button data-dimension="backends">出口</button>
         <button data-dimension="routes">节点</button>
       </div>
     </div>
     <div class="traffic-scope" id="traffic-hint"></div>
-    <table aria-label="按总流量从高到低排列">
+    <table id="traffic-ranking" aria-label="按总流量从高到低排列">
       <thead><tr><th id="traffic-column">应用</th><th>下载</th><th>上传</th><th>合计 ↓</th><th>占比</th></tr></thead>
       <tbody id="traffic-rows"></tbody>
     </table>
     <button class="quiet hidden" id="traffic-more"></button>
+    <section id="traffic-source" class="hidden" aria-labelledby="traffic-source-title">
+      <div class="section-head">
+        <h2 id="traffic-source-title">中转来源对照</h2>
+        <strong id="traffic-source-total"></strong>
+      </div>
+      <div class="traffic-scope"><span>Mac 扩展只记录部分连接，按结束时间归入所选日期（<span id="traffic-source-period"></span>）。与网关记录可能重叠，请勿相加。</span></div>
+      <div class="traffic-scope">
+        <span>不受上方应用、分类和出口筛选影响。</span>
+        <span id="traffic-source-record"></span>
+      </div>
+      <div id="traffic-source-status" role="status" class="hidden"></div>
+      <table id="traffic-source-table" aria-label="中转来源按应用汇总，展开查看域名">
+        <thead><tr><th>应用</th><th>域名</th><th>分类</th><th>合计 ↓</th></tr></thead>
+        <tbody id="traffic-source-rows"></tbody>
+      </table>
+      <button class="quiet hidden" id="traffic-source-more"></button>
+    </section>
   </div>
 </section>
 <section id="page-settings" class="hidden"><header><h1>设置与接入</h1><span class="sub">在这台电脑上</span></header>

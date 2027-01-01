@@ -66,7 +66,8 @@ class TrafficTests(unittest.TestCase):
         self.assertEqual((result["up"], result["down"]), (150, 2048))
         for group, value in (("apps", "Chrome"), ("destinations", "example.org"),
                              ("backends", "Local · 2500"), ("routes", "test 3x")):
-            self.assertEqual(result[group], [{"name": value, "up": 150, "down": 2048}])
+            extra = {"category": "其他网站"} if group == "destinations" else {}
+            self.assertEqual(result[group], [{"name": value, "up": 150, "down": 2048, **extra}])
         self.assertNotIn(b"sensitive-value", self.meter.db.read_bytes())
         self.assertEqual(get_traffic(self.root, 1, "", "Chrome")["down"], 2048)
         self.assertEqual(get_traffic(self.root, 1, "", "' OR 1=1 --")["up"], 0)
@@ -82,6 +83,26 @@ class TrafficTests(unittest.TestCase):
         self.meter.finish(t)
         self.meter.flush()
         self.assertEqual(get_traffic(self.root)["apps"], [{"name": UNKNOWN, "up": 45, "down": 17}])
+
+    def test_history_preserved_hints_separate_filters_reconcile(self):
+        hour = time.strftime("%Y-%m-%d %H")
+        rows = {(hour, owner, target, exit_name, UNKNOWN): (n, n) for owner, target, exit_name, n in [
+            (UNKNOWN, "IP 地址", "Bird", 20), ("ProxyBridge 中转", "chatgpt.com", "Clash", 10),
+            (UNKNOWN, "jetski-webchannel.googleapis.com", "Bird", 5),
+            ("Chrome", "chatgpt.com", "Bird", 3), ("Codex", "chatgpt.com", "Bird", 1),
+            ("Codex 远控（采样）", "远控通道（未采集域名）", "Clash 2", 1)]}
+        self.meter._write(rows, int(time.time()))
+        before = self.meter.db.read_bytes()
+        all_rows = get_traffic(self.root)
+        self.assertEqual(all_rows["coverage"], dict(named=38, identified=8, relay=20, inferred=10))
+        for dim in ("apps", "backends", "routes", "destinations", "categories", "days"):
+            self.assertEqual(sum(row["down"] for row in all_rows[dim]), 40)
+        self.assertEqual(get_traffic(self.root, 7, "", "未识别（仅 IP）")["up"], 20)
+        self.assertEqual(get_traffic(self.root, 7, "", "Antigravity（推测）")["down"], 5)
+        self.assertEqual(get_traffic(self.root, 7, "", "Chrome", "OpenAI", "Bird")["up"], 3)
+        self.assertEqual(get_traffic(self.root, 7, "", "", "OpenAI", "Clash")["up"], 10)
+        self.assertEqual(get_traffic(self.root, backend="' OR 1=1 --")["up"], 0)
+        self.assertEqual(before, self.meter.db.read_bytes())
 
     def test_retention_calendar_and_date_filter(self):
         today = date.today()

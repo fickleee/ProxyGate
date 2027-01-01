@@ -18,6 +18,13 @@ def win_row(src=57455, dst=7890, state=5, address=0x0100007F, pid=15905):
 
 
 class TrafficAppsTests(unittest.TestCase):
+    def test_macos_system_extension_loopback_owner(self):
+        row = "tcp4 0 0 127.0.0.1.57455 127.0.0.1.7890 ESTABLISHED 42 51 123 456 Some App:333 00102"
+        other = [row.replace("ESTABLISHED", "FIN_WAIT_1"), row.replace("57455", "7890"),
+                 row.replace("127.0.0.1", "10.1.1.1"), row.replace(":333", ":0")]
+        self.assertEqual(apps._netstat_owners("\n".join(other), {PAIR}), {})
+        self.assertEqual(apps._netstat_owners(row, {PAIR}), {PAIR: 333})
+
     def test_only_client_loopback_endpoint_and_live_connection(self):
         invalid = [MAC_ROW.replace("p15905", "p0"), MAC_ROW.replace("p15905", "pbad"),
                    MAC_ROW.replace("127.0.0.1", "10.1.2.3", 1),
