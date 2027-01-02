@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 from proxygate_core import Gateway, STATE_HEARTBEAT, VERSION, atomic_json, validate_config
+from traffic import TrafficMeter
 
 IS_MAC = platform.system() == "Darwin"
 IS_WIN = platform.system() == "Windows"
@@ -25,6 +26,15 @@ STATE = DATA_DIR / "status.json"
 CONTROL = DATA_DIR / "control.json"
 COMMANDS = DATA_DIR / "commands"
 LOG = DATA_DIR / "gateway.log"
+
+
+def launch_disabled(output, label):
+    # launchctl prints either true/false or disabled/enabled, depending on macOS.
+    for line in output.splitlines():
+        name, _, state = line.partition("=>")
+        if name.strip() == f'"{label}"':
+            return state.strip() in {"true", "disabled"}
+    return False
 
 
 def bridge_app():
@@ -220,6 +230,8 @@ def run_engine():
     atomic_json(CONTROL, {"instance": instance, "pid": os.getpid(), "version": VERSION})
     gate = Gateway(CONFIG, STATE, LOG, LEGACY_DIR)
     gate.load_config()
+    gate.traffic = TrafficMeter(DATA_DIR)
+    gate.traffic.start()
     gate.instance = instance
     gate.write_state()
     gate.start()
@@ -297,6 +309,7 @@ def run_engine():
         return 0
     finally:
         gate.stop()
+        gate.traffic.close()
         CONTROL.unlink(missing_ok=True)
         lock.close()
 

@@ -2,8 +2,6 @@ import copy
 import json
 import os
 import socket
-import ssl
-import subprocess
 import sys
 import tempfile
 import threading
@@ -11,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from proxygate_core import Gateway, ProbeResult, atomic_json, validate_config
+from proxygate_core import Gateway, ProbeResult, atomic_json
 
 
 def free_port():
@@ -184,6 +182,20 @@ class GatewayTests(unittest.TestCase):
         def probe(p): checked.append(p);return (500,True,30,'可达',401)
         self.gate.check_backend=probe;self.gate.refresh(True)
         self.assertNotIn(self.cfg['listen_port'],checked)
+
+    def test_windows_netstat_discovery_only_collects_listening_local_ports(self):
+        sample = "\r\n".join([
+            "活动连接",
+            "  协议  本地地址          外部地址        状态           PID",
+            "  TCP    127.0.0.1:7890         0.0.0.0:0              LISTENING       4100",
+            "  TCP    0.0.0.0:9435           0.0.0.0:0              LISTENING       4200",
+            "  TCP    [::1]:10809            [::]:0                 LISTENING       4300",
+            "  TCP    127.0.0.1:52311        127.0.0.1:7890         ESTABLISHED     5100",
+            "  TCP    127.0.0.1:52312        127.0.0.1:7899         TIME_WAIT       0",
+            "  TCP    192.168.1.8:8080       0.0.0.0:0              LISTENING       4400",
+            "  TCP    0.0.0.0:445            0.0.0.0:0              LISTENING       4",
+        ])
+        self.assertEqual(Gateway._parse_listening_ports(sample, is_win=True), {7890, 9435})
 
     def test_stop_restart_and_busy_port(self):
         self.gate.check_backend=lambda p:(-1000,False,None,'离线',None)

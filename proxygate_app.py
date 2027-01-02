@@ -1,9 +1,6 @@
 """One native GUI for the shared gateway and existing platform adapters."""
-import copy
 import json
 import os
-import platform
-import plistlib
 import subprocess
 import sys
 import threading
@@ -11,12 +8,13 @@ import time
 from pathlib import Path
 from tray_status import path_warning, tray_presentation, selected_latency, compact_latency
 from proxygate_core import VERSION, atomic_json, validate_config, valid_port
-from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
+from runtime import (IS_MAC, IS_WIN, DATA_DIR, CONFIG, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
-                     spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service)
+                     spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service, launch_disabled)
 from terminal_proxy import (install_shell_hook, sync_terminal_proxy,
                             terminal_proxy_summary, uninstall_shell_hook)
 from updater import check_for_updates, install_update
+from traffic import get_traffic
 
 _window = None
 _tray = None
@@ -136,6 +134,40 @@ class WindowsCallbacks(dict):
 
 
 class Api:
+    _source = None
+
+    def getTraffic(self, period=7, day="", app="", category="", backend=""):
+        try:
+            report = get_traffic(DATA_DIR, period, day, app, category, backend)
+            status = read_status()
+            if report.get("ok"):
+                report["native_metering"] = bool(not status or not status.get("running") or status.get("traffic_hostname_lookup"))
+            if status and not status.get("traffic_hostname_lookup"):
+                report["notice"] = "已按现有域名分类。新连接的域名补全将在网关下次启动后生效。"
+                if IS_MAC and status.get("version") == "2.1.17" and "traffic_error" not in status:
+                    report["notice"] = "当前按出口采样，可能漏计短连接和断开前的流量。下次网关启动后自动逐连接记录并补全可见域名。"
+            if status and status.get("traffic_error"):
+                report["error"] = status["traffic_error"]
+            elif report["ok"] and (not status or not status.get("running")):
+                report["error"] = "网关未运行，当前显示历史记录"
+            elif report["ok"] and time.time() - report["updated_at"] > 120:
+                report["error"] = "统计记录暂未更新"
+            if report["ok"] and self._source is not None:
+                try:
+                    dates = report["days"]
+                    report["source"] = self._source.report(dates[0]["date"], dates[-1]["date"])
+                    report["codex"].update(report["source"].pop("codex", {}))
+                    if not report["codex"]["error"]:
+                        report["codex"]["error"] = report["source"].get("error", "")
+                except Exception:
+                    report["source"] = {"error": "暂时无法读取扩展汇总。"}
+                    report["codex"]["error"] = report["source"]["error"]
+            elif report["ok"]:
+                report["codex"]["error"] = "主动远控明细需要 Mac 上的 ProxyBridge 扩展和 Codex 桌面日志。"
+            return report
+        except Exception:
+            return {"ok": False, "error": "无法读取流量记录，请稍后重试"}
+
     def getStatus(self):
         cfg = read_config()
         st = read_status()
@@ -425,7 +457,7 @@ class Api:
             if not path.exists():
                 return False
             out = subprocess.run(["launchctl", "print-disabled", "gui/%d" % os.getuid()], capture_output=True, text=True, timeout=3).stdout
-            return '"com.zihan.proxygate" => true' not in out
+            return not launch_disabled(out, "com.zihan.proxygate")
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -587,6 +619,40 @@ def collect_native_smoke(api, report):
                 time.sleep(.2)
             raise TimeoutError("Native GUI state did not settle: " + expression)
         wait_js("document.getElementById('exit').textContent === 'Smoke proxy'")
+        wait_js("document.querySelector('#rows [data-service=openai][data-state=ok]') && "
+                "document.querySelector('#rows [data-service=google][data-state=ok]') && "
+                "document.querySelector('#exit-services [data-service=openai][data-state=ok]') && "
+                "document.querySelector('#exit-services [data-service=google][data-state=ok]')")
+        wait_js("typeof trafficView !== 'undefined' && !!window.pywebview.api.getTraffic")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            traffic = api.getTraffic()
+            if any(d["name"] == "proxygate.smoke" and d["up"] and d["down"]
+                   for d in traffic.get("destinations", [])):
+                break
+            time.sleep(.2)
+        else:
+            raise AssertionError("Isolated forward was not counted")
+        _window.run_js("document.getElementById('nav-traffic').click(); trafficView.load(true)")
+        wait_js("document.getElementById('traffic-content').dataset.loaded === 'true'")
+        _window.run_js("document.querySelector('[data-dimension=destinations]').click()")
+        wait_js("document.getElementById('traffic-rows').textContent.includes('proxygate.smoke')")
+        wait_js("document.getElementById('traffic-coverage').textContent.includes('有域名')")
+        _window.run_js("document.querySelector('[data-dimension=categories]').click()")
+        wait_js("!!document.querySelector('#traffic-rows button[data-category=\"其他网站\"]')")
+        _window.run_js("document.querySelector('#traffic-rows button[data-category=\"其他网站\"]').click(); trafficView.load(true)")
+        wait_js("document.getElementById('traffic-content').dataset.loaded === 'true' && "
+                "document.getElementById('traffic-clear').textContent.includes('其他网站') && "
+                "document.getElementById('traffic-rows').textContent.includes('proxygate.smoke')")
+        _window.run_js("document.querySelector('[data-period=\"1\"]').click(); trafficView.load(true)")
+        wait_js("document.querySelectorAll('#traffic-chart [data-slot]').length === 24")
+        _window.run_js("document.getElementById('traffic-codex-button').click()")
+        wait_js("document.getElementById('traffic-codex').offsetWidth > 0 && "
+                "document.getElementById('traffic-codex-breakdown').textContent.includes('被控后台') && "
+                "document.getElementById('traffic-codex-remote').textContent === '—'")
+        _window.run_js("document.getElementById('traffic-overview-button').click()")
+        wait_js("document.getElementById('traffic-content').offsetWidth > 0")
+        _window.run_js("document.getElementById('nav-proxies').click()")
         assert _window.evaluate_js("document.title") == "ProxyGate"
         assert _window.evaluate_js("document.getElementById('version') === null")
         assert _window.evaluate_js("Boolean(document.getElementById('check-update')) && "
@@ -697,8 +763,23 @@ def collect_native_smoke(api, report):
         assert api.command("start")["ok"]
         wait_tray("green")
         response_code = DATA_DIR / "smoke-http-status"
-        # Observe a real failed probe while keeping the previously verified route.
+        google_code = DATA_DIR / "smoke-google-http-status"
+        google_region = DATA_DIR / "smoke-google-region"
+        # Observe region-blocked Gemini (HK): OpenAI passes while Gemini fails -> amber tray + checkmark/cross pills with HK tag.
+        google_region.write_text("Hong Kong", encoding="utf-8")
+        assert api.command("refresh")["ok"]
+        wait_tray("amber")
+        assert "Gemini 不支持 HK" in _tray_state["title"], _tray_state
+        _window.evaluate_js("render(%s)" % json.dumps(api.getStatus(), ensure_ascii=False))
+        assert _window.evaluate_js("Boolean(document.querySelector('#rows [data-service=openai][data-state=ok]')) && "
+                                   "Boolean(document.querySelector('#rows [data-service=google][data-state=fail]')) && "
+                                   "document.querySelector('#rows [data-service=google]').textContent.includes('HK')")
+        google_region.write_text("Chiyoda City, Tokyo, Japan", encoding="utf-8")
+        assert api.command("refresh")["ok"]
+        wait_tray("green")
+        # Observe a real failed probe on both targets while keeping the previously verified route.
         response_code.write_text("403", encoding="ascii")
+        google_code.write_text("403", encoding="ascii")
         refresh_result = []
         worker = threading.Thread(target=lambda: refresh_result.append(api.command("refresh")))
         worker.start()
@@ -718,18 +799,26 @@ def collect_native_smoke(api, report):
         finally:
             connection.close()
         response_code.write_text("401", encoding="ascii")
+        google_code.write_text("200", encoding="ascii")
         worker.join(20)
         assert not worker.is_alive() and refresh_result[0]["ok"], refresh_result
         wait_tray("green")
         assert not any("暂无可用代理" in line for line in read_status()["logs"]), read_status()["logs"]
-        for code, color in [(403, "red"), (429, "amber"), (503, "amber"), (401, "green")]:
-            response_code.write_text(str(code), encoding="ascii")
+        for oa_c, gg_c, color, expect_code in [
+            (403, 403, "red", None),
+            (429, 200, "amber", 429),
+            (503, 200, "amber", 503),
+            (401, 200, "green", None),
+        ]:
+            response_code.write_text(str(oa_c), encoding="ascii")
+            google_code.write_text(str(gg_c), encoding="ascii")
             assert api.command("refresh")["ok"]
-            wait_tray(color, code if color == "amber" else None)
-            if color == "amber":
-                assert str(code) in _tray_state["title"], _tray_state
+            wait_tray(color, expect_code)
+            if expect_code is not None:
+                assert str(expect_code) in _tray_state["title"], _tray_state
         result={"ok":True,"title":"ProxyGate","no_visible_version":True,
                 "manual_selection":True,"automatic_selection":True,"native_webview_loaded":True,
+                "traffic_breakdown":True, "traffic_hourly":True,
                 "tray_transitions":transitions,"tray_updates_while_window_hidden":True,
                 "transient_failure_retains_route":True,"pending_status_is_amber":True,
                 "pending_route_forwards_requests":True,
@@ -779,14 +868,14 @@ def main():
     import webview
     api = Api()
     _window = webview.create_window("ProxyGate", str(RESOURCE_DIR / "web/index.html"), js_api=api,
-                                    width=1080, height=780, min_size=(780, 600), background_color="#f6f7f9",
+                                    width=1080, height=780, min_size=(780, 600), background_color="#f1f2f5",
                                     hidden="--background" in sys.argv)
     if IS_WIN:
         _window._callbacks = WindowsCallbacks()
         _window.events.before_show += bind_windows_visibility
     if IS_MAC:
         from mac_status import install_status_reader
-        _window.events.before_show += lambda: install_status_reader(_window, api.getStatus)
+        _window.events.before_show += lambda: install_status_reader(_window, api.getStatus, api.getTraffic)
     tray_ready = threading.Event()
 
     def closing():
@@ -797,6 +886,15 @@ def main():
     _window.events.closing += closing
 
     def background():
+        if IS_MAC and LEGACY_DIR and (LEGACY_DIR / "chatgpt-proxybridge.pbprofile").exists():
+            from traffic_source import SourceComparison
+            api._source = SourceComparison(DATA_DIR, Path.home() / "Library/Logs/com.openai.codex")
+            threading.Thread(target=api._source.run, name="source-comparison", daemon=True).start()
+        if IS_MAC and LEGACY_DIR:
+            from traffic_transition import run as sample_until_restart
+            threading.Thread(target=sample_until_restart, args=(DATA_DIR, read_status),
+                             name="meter-until-restart", daemon=True).start()
+
         def watch_reopen():
             while not _quitting:
                 marker = DATA_DIR / "show.request"
@@ -891,7 +989,10 @@ def main():
                 ).start()
             _window.events.shown.wait(10)
             AppHelper.callAfter(create_tray)
-            safe_spawn_engine()
+            # A manager-only upgrade must never kickstart a live relay, even
+            # when its status heartbeat temporarily falls behind.
+            if "--attach-only" not in sys.argv:
+                safe_spawn_engine()
             if smoke_report:
                 threading.Thread(target=collect_native_smoke,args=(api,smoke_report),daemon=True).start()
         else:

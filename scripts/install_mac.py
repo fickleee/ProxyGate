@@ -12,7 +12,8 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import DATA_DIR, CONFIG, FileLock, ensure_data, read_status, VERSION
+from runtime import DATA_DIR, CONFIG, FileLock, ensure_data, read_status, VERSION, launch_disabled
+from scripts.build_inputs import source_digest
 
 APP = Path('/Applications/ProxyGate.app')
 EXTERNAL = Path('/Applications/ProxyBridge.app')
@@ -67,7 +68,8 @@ def service_registered(label):
 
 
 def restart_registered(label):
-    run(['launchctl', 'kickstart', '-k', DOMAIN+'/'+label], check=True)
+    # During rollback launchd can still be throttling a recently restarted service.
+    run(['launchctl', 'kickstart', '-k', DOMAIN+'/'+label], timeout=85, check=True)
 
 
 def activate(label, reuse):
@@ -141,16 +143,22 @@ def main(source):
     info = plistlib.loads((source/'Contents/Info.plist').read_bytes())
     if info.get('CFBundleIdentifier') != 'com.zihan.proxygate' or info.get('CFBundleShortVersionString') != VERSION:
         raise RuntimeError('Unexpected application')
-    if APP.exists():
-        current = plistlib.loads((APP/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+    previous_info = (APP/'Contents/Info.plist').read_bytes() if APP.exists() else None
+    if previous_info is not None:
+        current = plistlib.loads(previous_info)['CFBundleShortVersionString']
         if tuple(map(int, current.split('.'))) > tuple(map(int, VERSION.split('.'))):
             raise RuntimeError(f'Refusing ProxyGate downgrade from {current} to {VERSION}')
+    if info.get('ProxyGateSourceDigest') != source_digest():
+        raise RuntimeError('Stale ProxyGate build. Merge source changes and rebuild before installing.')
     nested = source/'Contents/Helpers/ProxyBridge.app'
     if not nested.exists():
         raise RuntimeError('Embedded controller missing')
     run(['codesign', '--verify', '--deep', '--strict', str(source)], check=True)
     ensure_data()
     lock = FileLock(DATA_DIR/'install.lock')
+    if previous_info != ((APP/'Contents/Info.plist').read_bytes() if APP.exists() else None):
+        lock.close()
+        raise RuntimeError('Installed ProxyGate changed during preflight. Check the active build first.')
     original = {}
     for label in LABELS:
         path = AGENTS/(label+'.plist')
@@ -159,7 +167,14 @@ def main(source):
     entries = desired_entries(original)
     registered = {label: service_registered(label) for label in LABELS}
     reuse = {label: registered[label] and original.get(label) == entries[label] for label in LABELS}
-    if all(reuse.values()) and same_bundle(APP, source):
+    disabled = run(['launchctl', 'print-disabled', DOMAIN], check=True).stdout
+    gui = LABELS[1]
+    # A manually opened window does not need a login item. Leave its plist and
+    # disabled registration alone, including on rollback and repeat installs.
+    manual_gui = not registered[gui] and launch_disabled(disabled, gui)
+    if manual_gui:
+        del entries[gui]
+    if all(reuse[label] for label in entries) and same_bundle(APP, source):
         try:
             run(['codesign', '--verify', '--deep', '--strict', str(APP)], check=True)
             state = read_status()
@@ -169,8 +184,7 @@ def main(source):
             return
         finally:
             lock.close()
-    disabled = run(['launchctl', 'print-disabled', DOMAIN], check=True).stdout
-    if any('"%s" => true' % label in disabled for label in LABELS):
+    if any(launch_disabled(disabled, label) for label in entries):
         lock.close()
         raise RuntimeError('Background startup is disabled; existing settings were left unchanged')
     previous = read_status()
@@ -218,7 +232,8 @@ def main(source):
         activate(LABELS[0], reuse[LABELS[0]])
         wait_gateway(previous_instance)
         activate(LABELS[2], reuse[LABELS[2]])
-        activate(LABELS[1], reuse[LABELS[1]])
+        if not manual_gui:
+            activate(gui, reuse[gui])
         if not bridge_ready(offset):
             raise RuntimeError('Embedded controller did not complete activation')
         # Retire the external app only after the nested signed controller is active.
@@ -248,7 +263,7 @@ def main(source):
         (DATA_DIR/'installation.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
     except Exception:
         if changed:
-            for label in reversed(LABELS):
+            for label in reversed(entries):
                 if not reuse[label] and service_registered(label):
                     run(['launchctl','bootout',DOMAIN+'/'+label])
             if external_moved and (retired/'ProxyBridge.app').exists():
@@ -256,7 +271,7 @@ def main(source):
             if (retired/'ProxyGate.app').exists():
                 if APP.exists():APP.rename(backup/'failed-combined.noindex.app')
                 (retired/'ProxyGate.app').rename(APP)
-            for label in LABELS:
+            for label in entries:
                 saved=backup/(label+'.plist');dest=AGENTS/(label+'.plist')
                 if saved.exists():
                     if not dest.exists() or dest.read_bytes() != saved.read_bytes():

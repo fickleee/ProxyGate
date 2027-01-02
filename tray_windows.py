@@ -43,8 +43,10 @@ def latency_icon(latency, color):
     width = min(56, round(mask.width * height / mask.height))
     mask = mask.resize((width, height), Image.Resampling.LANCZOS)
     image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    ImageDraw.Draw(image).rounded_rectangle((0, 0, 63, 63), radius=9,
-                                          fill={"green": "#166534", "amber": "#92400e"}[color])
+    ImageDraw.Draw(image).rounded_rectangle(
+        (0, 0, 63, 63), radius=9,
+        fill={"green": "#166534", "amber": "#92400e", "red": "#991b1b", "gray": "#4b5563"}.get(color, "#4b5563"),
+    )
     ink = Image.new("RGBA", mask.size, "white")
     ink.putalpha(mask)
     image.alpha_composite(ink, ((64-width)//2, (64-height)//2))

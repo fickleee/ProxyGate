@@ -8,7 +8,10 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from proxygate_core import VERSION
+from scripts.build_inputs import source_digest
 mac = platform.system() == 'Darwin'
+if mac:
+    inputs = source_digest()
 dist = root / ('build-output.noindex' if mac else 'dist')
 args = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--name', 'ProxyGate', '--windowed',
         '--distpath', str(dist), '--workpath', str(root/'build'), '--specpath', str(root/'build'),
@@ -34,13 +37,15 @@ if mac:
     subprocess.run(['ditto', str(vendor), str(helper)], check=True)
     p = app/'Contents/Info.plist'
     info = plistlib.loads(p.read_bytes())
-    info.update(CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
+    info.update(CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION, ProxyGateSourceDigest=inputs,
                 NSLocalNetworkUsageDescription='检测正在使用的本机代理软件。')
     p.write_bytes(plistlib.dumps(info))
     notices = app/'Contents/Resources/ThirdPartyNotices'
     notices.mkdir(parents=True, exist_ok=True)
     import shutil
     shutil.copytree(root/'third_party', notices, dirs_exist_ok=True)
+    if inputs != source_digest():
+        raise RuntimeError('ProxyGate source changed during build. Merge changes and rebuild.')
     # No --deep when signing: preserve the vendor-signed, provisioned network extension and host.
     subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
