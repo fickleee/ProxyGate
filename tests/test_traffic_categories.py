@@ -11,15 +11,26 @@ class TrafficCategoryTests(unittest.TestCase):
             "jetski-webchannel.googleapis.com": "Antigravity",
             "gemini.google.com": "其他 AI",
             "colab.research.google.com": "云开发 / Colab",
+            "colab.clients6.google.com": "云开发 / Colab",
+            "signaler-pa.clients6.google.com": "云开发 / Colab",
             "worker.prod.r.colab.dev": "云开发 / Colab",
+            "cn.overleaf.com": "学术与科研",
+            "auth.writefull.ai": "学术与科研",
+            "arxiv.org": "学术与科研",
             "raw.githubusercontent.com": "GitHub",
             "files.pythonhosted.org": "开发与下载",
+            "developers.weixin.qq.com": "开发与下载",
+            "ec2.us-east-1.amazonaws.com": "开发与下载",
             "drive.google.com": "存储与协作",
+            "storage.live.com": "存储与协作",
+            "s3.us-east-1.amazonaws.com": "存储与协作",
+            "bucket.s3.ap-northeast-1.amazonaws.com": "存储与协作",
             "optimizationguide-pa.googleapis.com": "浏览器与系统",
             "live.bilibili.com": "视频",
             "cdn.bilivideo.cn": "视频",
             "dns.google": "网络工具",
             "collector.github.com": "广告与统计",
+            "szilinkshort.weixin.com": "社交媒体",
             "play.googleapis.com": "Google 服务",
             "unknown.example": "其他网站",
         }
@@ -46,6 +57,9 @@ class TrafficCategoryTests(unittest.TestCase):
             self.assertEqual(classify(host, "Antigravity"), "Antigravity")
             self.assertEqual(classify(host, "未识别"), "其他 AI")
             self.assertEqual(inferred_app(host), "")
+        self.assertEqual(classify("antigravity-updater-000000.us-central1.run.app", "Antigravity"), "Antigravity")
+        self.assertEqual(classify("antigravity-updater-000000.us-central1.run.app", "Chrome"), "其他网站")
+        self.assertEqual(classify("antigravity-other.sub.us-central1.run.app", "Antigravity"), "其他网站")
         for host in ("chatgpt.com", "ws.chatgpt.com", "api.openai.com", "antigravity.google",
                      "www.googleapis.com", "www.gstatic.com", "raw.githubusercontent.com",
                      "cdn.example", "jetski-webchannel.googleapis.com.example",

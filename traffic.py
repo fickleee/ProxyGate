@@ -1,6 +1,7 @@
 """Device-local, hourly TCP totals. No payload, port pair or per-request log on disk."""
 from contextlib import closing
 from datetime import date, datetime, timedelta
+import os
 import re
 import sqlite3
 import threading
@@ -82,6 +83,7 @@ class Transfer:
         self._header_size = 0
         self.destination = None
         self.up = self.down = self.attempts = 0
+        self.next_id_at = 0.0
 
     def inspect(self, chunk):
         # This is observational. A bad or unsupported handshake must never tear down a relay.
@@ -155,9 +157,13 @@ class TrafficMeter:
         self.updated = 0
         self.error = ""
         self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
         self._active = set()
         self._pending = {}
         self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._last_id_at = 0.0
+        self._last_retry_at = 0.0
         self._thread = threading.Thread(target=self._run, name="traffic-meter", daemon=True)
 
     def start(self):
@@ -165,17 +171,26 @@ class TrafficMeter:
 
     def close(self):
         self._stop.set()
+        self._wake.set()
         self._thread.join(timeout=3)
+        try:
+            self.flush()
+        except Exception:
+            self.error = "本机流量写入失败"
 
-    def begin(self, flow, client, upstream, port, name):
+    def begin(self, flow, client, upstream, port, name, app=None):
         try:
             peer = (client.getpeername()[1], client.getsockname()[1])
             pair = (upstream.getsockname()[1], port)
         except (IndexError, OSError, TypeError):
             peer = pair = None
         transfer = Transfer(flow, peer, pair, f"{name} · {port}")
+        if app:
+            transfer.app = app
         with self._lock:
             self._active.add(transfer)
+        if peer and transfer.app == UNKNOWN:
+            self._wake.set()
         return transfer
 
     def finish(self, transfer):
@@ -195,74 +210,107 @@ class TrafficMeter:
         t.up, t.down = up, down
 
     def _identify(self):
+        now = time.monotonic()
         with self._lock:
-            batch = [t for t in self._active if t.peer and t.attempts < 3 and
+            batch = [t for t in self._active if t.peer and t.attempts < 3 and now >= t.next_id_at and
                      (t.app == UNKNOWN or t.route == UNKNOWN or t.destination == "IP 地址")]
         if not batch:
             return
         missing = [t for t in batch if t.app == UNKNOWN]
-        apps = resolve_apps({t.peer for t in missing if t.attempts != 1})
-        retry = {t.peer for t in missing if t.attempts == 1}
-        if retry:
-            apps.update(resolve_apps(retry, retry=True))
+        first_peers = {t.peer for t in missing if t.attempts != 1}
+        apps = resolve_apps(first_peers) if first_peers else {}
+        if apps:
+            # Commit fast lsof matches immediately so short-lived transfers cannot finish
+            # as UNKNOWN while slower nettop/route lookups run for other connections.
+            with self._lock:
+                for t in missing:
+                    if t in self._active and t.peer in apps:
+                        t.app = apps[t.peer]
+        if self._stop.is_set():
+            return
+        now_retry = time.monotonic()
+        with self._lock:
+            live_missing = {t.peer for t in missing if t in self._active and t.app == UNKNOWN}
+        retry = ({t.peer for t in missing if t.attempts == 1} | ({t.peer for t in missing if t.attempts == 0} - set(apps))) & live_missing
+        if retry and (now_retry - self._last_retry_at) >= 0.5:
+            self._last_retry_at = now_retry
+            retry_apps = resolve_apps(retry, retry=True)
+            if retry_apps:
+                with self._lock:
+                    for t in missing:
+                        if t in self._active and t.peer in retry_apps:
+                            t.app = retry_apps[t.peer]
+        if self._stop.is_set():
+            return
         targets = {}
         routes = resolve_routes({t.upstream for t in batch if t.route == UNKNOWN or
                                  t.destination in (None, UNKNOWN, "IP 地址")}, targets)
+        done_at = time.monotonic()
         with self._lock:
             for t in batch:
                 if t in self._active:
-                    t.app = apps.get(t.peer, t.app)
                     t.route = routes.get(t.upstream, t.route)
                     if t.destination in (UNKNOWN, "IP 地址") and t.upstream in targets:
                         name = _domain(targets[t.upstream])
                         if name not in (UNKNOWN, "IP 地址"):
                             t.destination = name
                     t.attempts += 1
+                    t.next_id_at = done_at + (0.5 if t.attempts == 1 else 1.5)
 
     def _run(self):
         due = 0
         while not self._stop.is_set():
+            self._wake.clear()
+            try:
+                now_mono = time.monotonic()
+                if now_mono - self._last_id_at >= 0.12:
+                    self._last_id_at = now_mono
+                    self._identify()
+            except Exception:
+                # A missing controller or restricted process table must not stop accounting.
+                pass
             try:
                 if time.monotonic() >= due:
                     due = time.monotonic() + 5
                     self.flush()
             except Exception:
                 self.error = "本机流量写入失败，正在重试"
-            try:
-                self._identify()
-            except Exception:
-                # A missing controller or restricted process table must not stop accounting.
-                pass
-            self._stop.wait(.5)
+            if self._stop.is_set():
+                break
+            if self._wake.wait(0.5):
+                # Coalesce bursts of simultaneous new connections before spawning a snapshot.
+                self._stop.wait(0.05)
         try:
             self.flush()
         except Exception:
             self.error = "本机流量写入失败"
 
     def flush(self):
-        now = int(time.time())
-        hour = time.strftime("%Y-%m-%d %H", time.localtime(now))
-        with self._lock:
-            for t in self._active:
-                self._collect(t, hour)
-            if not self._pending and 0 <= now - self.updated < 60:
-                return
-            rows, self._pending = self._pending, {}
-        try:
-            self._write(rows, now)
-        except Exception:
+        with self._flush_lock:
+            now = int(time.time())
+            hour = time.strftime("%Y-%m-%d %H", time.localtime(now))
             with self._lock:
-                for key, (up, down) in rows.items():
-                    more_up, more_down = self._pending.get(key, (0, 0))
-                    self._pending[key] = up + more_up, down + more_down
-            raise
-        self.updated, self.error = now, ""
+                for t in self._active:
+                    self._collect(t, hour)
+                if not self._pending and 0 <= now - self.updated < 60:
+                    return
+                rows, self._pending = self._pending, {}
+            try:
+                self._write(rows, now)
+            except Exception:
+                with self._lock:
+                    for key, (up, down) in rows.items():
+                        more_up, more_down = self._pending.get(key, (0, 0))
+                        self._pending[key] = up + more_up, down + more_down
+                raise
+            self.updated, self.error = now, ""
 
     def _write(self, rows, now, sampled_clients=None):
         first = not self.updated or not self.db.exists()
         with closing(sqlite3.connect(self.db, timeout=.5)) as db, db:
             if first:
-                self.db.chmod(0o600)
+                if os.name != "nt":
+                    self.db.chmod(0o600)
                 db.execute("""CREATE TABLE IF NOT EXISTS usage (
                     hour TEXT, app TEXT, destination TEXT, backend TEXT, route TEXT,
                     up INTEGER, down INTEGER,
@@ -309,7 +357,13 @@ def get_traffic(folder, period=7, day="", app="", category="", backend=""):
         return {"ok": False, "error": "尚未收到网关统计，请检查网关是否运行"}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("BEGIN")
-        started, updated = db.execute("SELECT started,updated FROM collection WHERE id=1").fetchone()
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "collection" not in tables or "usage" not in tables:
+            return {"ok": False, "error": "尚未收到网关统计，请检查网关是否运行"}
+        row = db.execute("SELECT started,updated FROM collection WHERE id=1").fetchone()
+        if not row:
+            return {"ok": False, "error": "尚未收到网关统计，请检查网关是否运行"}
+        started, updated = row
         codex = gateway_breakdown(db, str(first), str(last))
         sql = "SELECT hour,app,destination,backend,route,up,down FROM usage WHERE hour>=? AND hour<?"
         args = [str(first), str(last + timedelta(days=1))]

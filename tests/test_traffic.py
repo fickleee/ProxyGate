@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import socket
 import sqlite3
@@ -154,3 +155,91 @@ class TrafficTests(unittest.TestCase):
         self.assertEqual(result["destinations"][0]["name"], "static.test")
         self.assertNotIn("static.test", json.dumps(gate.recent_flows))
         self.assertNotIn(b"private", self.meter.db.read_bytes())
+
+    def test_empty_collection_table_returns_not_ready_instead_of_crashing(self):
+        # 1. Fresh empty SQLite file before CREATE TABLE commits.
+        with closing(sqlite3.connect(self.meter.db)):
+            pass
+        res = get_traffic(self.root)
+        self.assertFalse(res["ok"])
+        self.assertIn("尚未收到网关统计", res["error"])
+        # 2. Tables exist but collection has 0 rows.
+        with closing(sqlite3.connect(self.meter.db)) as db, db:
+            db.execute("CREATE TABLE collection (id INTEGER PRIMARY KEY, started INTEGER, updated INTEGER)")
+            db.execute("CREATE TABLE usage (hour TEXT, app TEXT, destination TEXT, backend TEXT, route TEXT, up INTEGER, down INTEGER)")
+        res = get_traffic(self.root)
+        self.assertFalse(res["ok"])
+        self.assertIn("尚未收到网关统计", res["error"])
+
+    def test_run_loop_identifies_before_first_flush(self):
+        order = []
+        def fake_identify():
+            order.append("identify")
+        def fake_flush():
+            order.append("flush")
+            self.meter._stop.set()
+        with patch.object(self.meter, "_identify", side_effect=fake_identify), \
+             patch.object(self.meter, "flush", side_effect=fake_flush):
+            self.meter._run()
+        self.assertEqual(order[:2], ["identify", "flush"])
+
+    def test_close_flushes_pending_bytes_even_if_worker_thread_does_not_exit_in_time(self):
+        t = self.begin()
+        self.flow.update(up_bytes=512, down_bytes=1024)
+        self.meter.finish(t)
+        with patch.object(self.meter._thread, "join", return_value=None):
+            self.meter.close()
+        res = get_traffic(self.root)
+        self.assertTrue(res["ok"])
+        self.assertEqual((res["up"], res["down"]), (512, 1024))
+
+    def test_pre_identified_app_and_attempt0_live_retry_fallback(self):
+        # Known app (e.g. gateway self-probe) skips wake and keeps its direct label.
+        t_self = self.meter.begin(self.flow, self.client, self.upstream, 2500, "Local", app="ProxyGate")
+        self.assertEqual(t_self.app, "ProxyGate")
+        self.assertFalse(self.meter._wake.is_set())
+        self.meter.finish(t_self)
+
+        # Unknown live peer missed by lsof on attempt 0 immediately triggers retry=True (nettop fallback).
+        t_live = self.begin()
+        self.assertTrue(self.meter._wake.is_set())
+        calls = []
+        def fake_resolve(peers, retry=False):
+            calls.append((set(peers), retry))
+            return {(45120, 7890): "ProxyBridge 中转"} if retry else {}
+        with patch("traffic.resolve_apps", side_effect=fake_resolve), \
+             patch("traffic.resolve_routes", return_value={}):
+            self.meter._identify()
+        self.assertEqual(t_live.app, "ProxyBridge 中转")
+        self.assertEqual(calls, [({(45120, 7890)}, False), ({(45120, 7890)}, True)])
+        self.meter.finish(t_live)
+
+        # Fast lsof hit for transfer A commits BEFORE slow retry=True runs for transfer B,
+        # so A finishing mid-retry still books under Chrome instead of UNKNOWN.
+        self.meter._last_retry_at = 0.0
+        flow_a, flow_b = {"up_bytes": 17, "down_bytes": 0}, {}
+        c_a, u_a = Mock(), Mock()
+        c_a.getpeername.return_value = ("127.0.0.1", 45201)
+        c_a.getsockname.return_value = ("127.0.0.1", 7890)
+        u_a.getsockname.return_value = ("127.0.0.1", 45202)
+        c_b, u_b = Mock(), Mock()
+        c_b.getpeername.return_value = ("127.0.0.1", 45203)
+        c_b.getsockname.return_value = ("127.0.0.1", 7890)
+        u_b.getsockname.return_value = ("127.0.0.1", 45204)
+        t_a = self.meter.begin(flow_a, c_a, u_a, 2500, "Local")
+        t_b = self.meter.begin(flow_b, c_b, u_b, 2500, "Local")
+        def resolve_with_mid_finish(peers, retry=False):
+            if not retry:
+                return {(45201, 7890): "Chrome"}
+            # Transfer A closes while B is in slow retry=True
+            self.meter.finish(t_a)
+            return {}
+        with patch("traffic.resolve_apps", side_effect=resolve_with_mid_finish), \
+             patch("traffic.resolve_routes", return_value={}):
+            self.meter._identify()
+            # Immediate second call does NOT re-run B (per-transfer backoff protects attempts)
+            self.meter._identify()
+        self.assertEqual(t_b.attempts, 1)
+        self.meter.finish(t_b)
+        self.meter.flush()
+        self.assertEqual(get_traffic(self.root)["apps"], [{"name": "Chrome", "up": 17, "down": 0}])

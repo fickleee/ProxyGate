@@ -102,10 +102,73 @@ class TrafficAppsTests(unittest.TestCase):
             "/Applications/Google Chrome.app/Frameworks/Google Chrome Helper.app/bin/helper": "Chrome",
             "/Library/SystemExtensions/abc/com.interceptsuite.ProxyBridge.extension": "ProxyBridge 中转",
             r"C:\Program Files\ProxyBridge\ProxyBridge.exe": "ProxyBridge 中转",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe": "Edge",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge": "Edge",
             r"C:\Program Files\Antigravity\resources\bin\language_server_windows_x64.exe": "Antigravity",
             r"C:\Users\private\Tools\curl.exe": "curl",
+            r"C:\Users\private\AppData\Local\Programs\Python\Python313\pythonw.exe": "Python",
             "/usr/bin/language_server": "language_server",
+            "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-http": "Git",
+            "/Library/Input Methods/WeType.app/Contents/MacOS/WeType": "微信输入法",
+            "/usr/local/bin/python3.13": "Python",
+            "/opt/homebrew/bin/node": "Node.js",
+            "/Applications/Scope.app/Contents/Resources/python3.12": "Scope",
+            "/Applications/Scope.app/Contents/MacOS/node-agent": "Scope",
+            r"C:\Tools\node-red.exe": "node-red",
         }
         for path, expected in cases.items():
             with self.subTest(expected=expected):
                 self.assertEqual(apps._app_name(path), expected)
+
+    def test_nettop_owners_parses_loopback_established_and_ignores_other_rows(self):
+        sample = "\n".join([
+            ",state,",
+            "ProxyGate.999,,",
+            "tcp4 127.0.0.1:7890<->127.0.0.1:57455,Established,",
+            "tcp4 127.0.0.1:7890<->*:*,Listen,",
+            "com.interceptsu.3463,,",
+            "tcp4 127.0.0.1:57455<->127.0.0.1:7890,Established,",
+            "tcp4 127.0.0.1:57456<->127.0.0.1:7890,Closed,",
+            "tcp6 ::1.57457<->::1.7890,Established,",
+            "unknown.0,,",
+            "tcp4 127.0.0.1:57458<->127.0.0.1:7890,Established,",
+        ])
+        self.assertEqual(
+            apps._nettop_owners(sample, {PAIR, (57456, 7890), (57457, 7890), (57458, 7890)}),
+            {PAIR: 3463},
+        )
+
+    @patch.object(apps.sys, "platform", "darwin")
+    @patch("traffic_apps.ctypes.CDLL")
+    @patch("traffic_apps.subprocess.run")
+    def test_retry_falls_back_to_nettop_when_netstat_returns_empty_or_fails(self, run, lib):
+        nettop_out = b",state,\ncom.interceptsu.3463,,\ntcp4 127.0.0.1:57455<->127.0.0.1:7890,Established,\n"
+
+        def pidpath(pid, buffer, length):
+            buffer.value = b"/Library/SystemExtensions/abc/com.interceptsuite.ProxyBridge.extension"
+            return len(buffer.value)
+
+        lib.return_value.proc_pidpath.side_effect = pidpath
+
+        # Case 1: netstat succeeds with empty stdout (macOS 27+) -> falls back to nettop.
+        empty_res = Mock(stdout=b"")
+        nettop_res = Mock(stdout=nettop_out)
+        run.side_effect = [empty_res, nettop_res]
+        self.assertEqual(apps.resolve_apps({PAIR}, retry=True), {PAIR: "ProxyBridge 中转"})
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0][0], "/usr/sbin/netstat")
+        self.assertEqual(run.call_args_list[1].args[0][0], "/usr/bin/nettop")
+        self.assertIsInstance(run.call_args_list[1].kwargs["stdin"], int)
+
+        # Case 2: netstat fails with CalledProcessError -> still falls back to nettop.
+        run.reset_mock()
+        run.side_effect = [subprocess.CalledProcessError(1, "netstat"), nettop_res]
+        self.assertEqual(apps.resolve_apps({PAIR}, retry=True), {PAIR: "ProxyBridge 中转"})
+        self.assertEqual(run.call_count, 2)
+
+        # Case 3: netstat already resolves all pairs -> nettop is NOT invoked.
+        run.reset_mock()
+        netstat_hit = b"tcp4 0 0 127.0.0.1.57455 127.0.0.1.7890 ESTABLISHED 42 51 123 456 ext:3463 00102\n"
+        run.side_effect = [Mock(stdout=netstat_hit)]
+        self.assertEqual(apps.resolve_apps({PAIR}, retry=True), {PAIR: "ProxyBridge 中转"})
+        run.assert_called_once()

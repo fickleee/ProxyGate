@@ -13,36 +13,59 @@ _SERVICES = {
         "gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com",
         "anthropic.com", "claude.ai", "claude.com", "deepseek.com", "openrouter.ai",
         "x.ai", "grok.com", "perplexity.ai", "githubcopilot.com", "cursor.com",
-        "qwen.ai", "dashscope.aliyuncs.com",
+        "qwen.ai", "dashscope.aliyuncs.com", "mistral.ai", "cohere.com",
+        "together.ai", "groq.com", "fireworks.ai", "replicate.com", "poe.com",
+        "moonshot.cn", "kimi.ai", "zhipuai.cn", "minimax.chat", "volces.com",
+        "windsurf.com", "codeium.com", "augmentcode.com", "trae.ai",
     ),
     "云开发 / Colab": (
         "colab.research.google.com", "colab.dev", "colab.google", "colab.googleusercontent.com",
+        "colab.clients6.google.com", "signaler-pa.clients6.google.com",
         "github.dev", "codespaces.com", "cloudworkstations.dev", "replit.com", "replit.dev",
+    ),
+    "学术与科研": (
+        "overleaf.com", "writefull.ai", "arxiv.org", "scholar.google.com",
+        "semanticscholar.org", "openreview.net", "ieee.org", "acm.org",
+        "springer.com", "nature.com", "sciencedirect.com", "zotero.org",
+        "orcid.org", "biorxiv.org", "medrxiv.org", "aclweb.org",
+        "aclanthology.org", "dblp.org", "crossref.org", "doi.org",
     ),
     "GitHub": ("github.com", "githubusercontent.com", "githubassets.com", "ghcr.io"),
     "开发与下载": (
         "pypi.org", "pythonhosted.org", "python.org", "npmjs.org", "npmjs.com",
         "nodejs.org", "unpkg.com", "jsdelivr.net", "cdnjs.cloudflare.com", "brew.sh",
         "huggingface.co", "hf.co", "docker.com", "docker.io", "gcr.io", "pkg.dev",
-        "anaconda.com", "anaconda.org", "crates.io", "rust-lang.org", "go.dev",
-        "gitlab.com", "bitbucket.org", "visualstudio.com", "jetbrains.com",
+        "anaconda.com", "anaconda.org", "anaconda.cloud", "conda.org",
+        "crates.io", "rust-lang.org", "go.dev", "pytorch.org", "tensorflow.org",
+        "kaggle.com", "wandb.ai", "gitlab.com", "bitbucket.org",
+        "visualstudio.com", "jetbrains.com", "developers.weixin.qq.com",
+        "developer.apple.com", "developer.mozilla.org", "stackoverflow.com",
+        "stackexchange.com", "learn.microsoft.com", "cloud.google.com",
+        "vercel.com", "netlify.com", "cloudflare.com", "amazonaws.com",
+        "supabase.co", "supabase.com", "stripe.com",
     ),
     "存储与协作": (
         "loli.net", "myqcloud.com", "s3.amazonaws.com",
         "drive.google.com", "docs.google.com", "drive.googleusercontent.com",
         "drive.googleapis.com", "storage.googleapis.com", "docs.googleapis.com",
         "dingtalk.com", "dingtalkapps.com", "my.microsoftpersonalcontent.com",
-        "mail.google.com", "meet.google.com", "icloud.com", "apple-cloudkit.com",
-        "onedrive.com", "onedrive.live.com", "sharepoint.com", "office.com", "office365.com",
-        "blob.core.windows.net", "dropbox.com", "dropboxusercontent.com", "figma.com",
-        "notion.so", "slack.com", "zoom.us", "feishu.cn", "pan.baidu.com",
+        "storage.live.com", "1drv.ms", "1drv.com", "sharepointonline.com",
+        "mail.google.com", "meet.google.com", "icloud.com", "icloud-content.com",
+        "apple-cloudkit.com", "onedrive.com", "onedrive.live.com", "sharepoint.com",
+        "office.com", "office365.com", "blob.core.windows.net",
+        "dropbox.com", "dropboxusercontent.com", "box.com", "figma.com",
+        "notion.so", "linear.app", "slack.com", "zoom.us", "feishu.cn",
+        "larksuite.com", "pan.baidu.com", "atlassian.com", "atlassian.net",
+        "canva.com", "miro.com",
     ),
     "浏览器与系统": (
         "chrome.google.com", "chromewebstore.google.com", "update.googleapis.com",
         "optimizationguide-pa.googleapis.com", "content-autofill.googleapis.com",
         "safebrowsing.googleapis.com", "chromium.org", "mozilla.org", "mozilla.net",
         "windowsupdate.com", "update.microsoft.com", "microsoftonline.com",
+        "edge.microsoft.com", "msedge.net", "msftconnecttest.com",
         "apple.com", "cdn-apple.com", "mzstatic.com", "macperformancemonitor.com",
+        "digicert.com", "letsencrypt.org", "pki.goog",
     ),
     "视频": (
         "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtube-nocookie.com",
@@ -60,9 +83,17 @@ _SERVICES = {
         "google-analytics.com", "googlesyndication.com", "googleadservices.com",
         "googletagmanager.com", "app-measurement.com", "sentry.io", "segment.io", "statsig.com",
         "h-adashx.dingtalkapps.com", "beacons.gvt2.com", "growthbook.io",
+        "mixpanel.com", "amplitude.com", "posthog.com", "datadoghq.com",
+        "bugsnag.com", "hotjar.com", "launchdarkly.com",
     ),
     "地图": ("openstreetmap.org", "maps.google.com", "maps.googleapis.com", "amap.com"),
-    "社交媒体": ("xiaohongshu.com", "xhscdn.com", "weibo.com", "weibo.cn", "x.com", "twitter.com"),
+    "社交媒体": (
+        "xiaohongshu.com", "xhscdn.com", "weibo.com", "weibo.cn",
+        "x.com", "twitter.com", "weixin.qq.com", "weixin.com", "wechat.com",
+        "reddit.com", "redd.it", "discord.com", "discordapp.com",
+        "telegram.org", "t.me", "zhihu.com", "douban.com",
+        "instagram.com", "threads.net", "linkedin.com", "medium.com", "substack.com",
+    ),
     "Google 服务": (
         "google.com", "google.com.hk", "google.cn", "googleapis.com", "googleapis.cn",
         "googleusercontent.com", "gstatic.com", "gvt1.com", "gvt2.com",
@@ -102,6 +133,10 @@ def classify(destination: str, app: str) -> str:
     # Code Assist endpoints are shared. Use the observed app only on these hosts.
     if host in _GOOGLE_CODE:
         return "Antigravity" if app == "Antigravity" else "其他 AI"
+    if app == "Antigravity" and re.fullmatch(r"antigravity-[a-z0-9-]+\.[a-z0-9-]+\.run\.app", host):
+        return "Antigravity"
+    if re.fullmatch(r"(?:[a-z0-9-]+\.)?s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com", host):
+        return "存储与协作"
     while host:
         if host in _BY_SUFFIX:
             return _BY_SUFFIX[host]

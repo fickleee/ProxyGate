@@ -1,5 +1,6 @@
 """Best-effort TCP owner lookup. Only the gateway's immediate peer is known."""
 import ctypes
+import os
 import re
 import socket
 import struct
@@ -22,12 +23,25 @@ def _app_name(path):
     if name == "agy" or name.startswith("agy-desktop-"):
         return "Antigravity"
     # A helper normally belongs to the outer app, not a nested Helper.app.
-    label = next((s[:-4] for s in parts if s.endswith(".app")), leaf)
-    if label.casefold() in ("chrome", "google chrome", "google chrome helper", "google chrome h"):
+    outer = next((s[:-4] for s in parts if s.endswith(".app")), None)
+    label = outer if outer is not None else leaf
+    low_label = label.casefold()
+    if low_label in ("chrome", "google chrome", "google chrome helper", "google chrome h"):
         return "Chrome"
-    if label.casefold() == "antigravity" or (
+    if low_label in ("msedge", "microsoft edge", "microsoft edge helper"):
+        return "Edge"
+    if low_label == "antigravity" or (
             name.startswith("language_server") and any(s.casefold() == "antigravity" for s in parts)):
         return "Antigravity"
+    if low_label == "wetype" or low_label.startswith("wetype "):
+        return "微信输入法"
+    if outer is None:
+        if name in ("git", "git-remote-http", "git-remote-https", "git-remote-ftp"):
+            return "Git"
+        if re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)?)?", name):
+            return "Python"
+        if re.fullmatch(r"node(?:\d+(?:\.\d+)?)?", name):
+            return "Node.js"
     return "".join(c for c in label if c.isprintable()).strip()[:64]
 
 
@@ -66,16 +80,74 @@ def _netstat_owners(text, pairs):
     return owners
 
 
+def _nettop_owners(text, pairs):
+    # On newer macOS releases netstat -anv -p tcp may return empty output for
+    # system extensions; parse a single nettop loopback CSV snapshot instead.
+    owners = {}
+    pid = 0
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(","):
+            continue
+        if not line.startswith(("tcp4 ", "tcp6 ")):
+            header = re.fullmatch(r".+\.([1-9]\d*),,", line)
+            pid = int(header[1]) if header else 0
+            continue
+        if not pid:
+            continue
+        match = re.fullmatch(r"tcp4 127\.0\.0\.1:(\d{1,5})<->127\.0\.0\.1:(\d{1,5}),Established,", line)
+        if match:
+            pair = int(match[1]), int(match[2])
+            if pair in pairs:
+                owners[pair] = pid
+    return owners
+
+
+def _run_nettop_snapshot():
+    # nettop polls stdin in CSV mode; keep a quiet pipe open until exit so it
+    # never spins on EOF under launchd.
+    idle, hold = os.pipe()
+    try:
+        result = subprocess.run(
+            ["/usr/bin/nettop", "-L", "1", "-t", "loopback", "-m", "tcp", "-n", "-x", "-J", "state"],
+            stdin=idle, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=1.0, check=True,
+        )
+        return result.stdout.decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    finally:
+        os.close(idle)
+        os.close(hold)
+
+
 def _mac_apps(pairs, retry=False):
-    ports = ",".join(str(port) for port in sorted({dst for _, dst in pairs}))
-    command = (["/usr/sbin/netstat", "-anv", "-p", "tcp"] if retry else
-               ["/usr/sbin/lsof", "-nP", "-a", "-iTCP@127.0.0.1:" + ports,
-                "-sTCP:ESTABLISHED", "-Fpn"])
-    result = subprocess.run(command,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=1, check=True)
-    parser = _netstat_owners if retry else _mac_owners
-    owners = parser(result.stdout.decode(errors="replace"), pairs)
+    owners = {}
+    if retry:
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/netstat", "-anv", "-p", "tcp"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=1, check=True,
+            )
+            owners = _netstat_owners(result.stdout.decode(errors="replace"), pairs)
+        except (OSError, subprocess.SubprocessError):
+            owners = {}
+        missing = pairs - set(owners)
+        if missing:
+            text = _run_nettop_snapshot()
+            if text:
+                owners.update(_nettop_owners(text, missing))
+    else:
+        ports = ",".join(str(port) for port in sorted({dst for _, dst in pairs}))
+        command = ["/usr/sbin/lsof", "-nP", "-a", "-iTCP@127.0.0.1:" + ports,
+                   "-sTCP:ESTABLISHED", "-Fpn"]
+        result = subprocess.run(command,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=1, check=True)
+        owners = _mac_owners(result.stdout.decode(errors="replace"), pairs)
+    if not owners:
+        return {}
     proc_pidpath = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath
     buf = ctypes.create_string_buffer(4096)
     names = {}
