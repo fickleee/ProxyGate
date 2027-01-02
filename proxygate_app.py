@@ -1,9 +1,6 @@
 """One native GUI for the shared gateway and existing platform adapters."""
-import copy
 import json
 import os
-import platform
-import plistlib
 import subprocess
 import sys
 import threading
@@ -11,7 +8,7 @@ import time
 from pathlib import Path
 from tray_status import path_warning, tray_presentation, selected_latency, compact_latency
 from proxygate_core import VERSION, atomic_json, validate_config, valid_port
-from runtime import (IS_MAC, IS_WIN, FROZEN, DATA_DIR, CONFIG, STATE, LOG, RESOURCE_DIR,
+from runtime import (IS_MAC, IS_WIN, DATA_DIR, CONFIG, LOG, RESOURCE_DIR,
                      LEGACY_DIR, FileLock, ensure_data, read_status, request, run_engine,
                      spawn_engine, launch_command, bridge_app, run_bridge, restart_bridge_service, launch_disabled)
 from terminal_proxy import (install_shell_hook, sync_terminal_proxy,
@@ -143,6 +140,8 @@ class Api:
         try:
             report = get_traffic(DATA_DIR, period, day, app, category, backend)
             status = read_status()
+            if report.get("ok"):
+                report["native_metering"] = bool(not status or not status.get("running") or status.get("traffic_hostname_lookup"))
             if status and not status.get("traffic_hostname_lookup"):
                 report["notice"] = "已按现有域名分类。新连接的域名补全将在网关下次启动后生效。"
                 if IS_MAC and status.get("version") == "2.1.17" and "traffic_error" not in status:
@@ -869,7 +868,7 @@ def main():
     import webview
     api = Api()
     _window = webview.create_window("ProxyGate", str(RESOURCE_DIR / "web/index.html"), js_api=api,
-                                    width=1080, height=780, min_size=(780, 600), background_color="#f6f7f9",
+                                    width=1080, height=780, min_size=(780, 600), background_color="#f1f2f5",
                                     hidden="--background" in sys.argv)
     if IS_WIN:
         _window._callbacks = WindowsCallbacks()

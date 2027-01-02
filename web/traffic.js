@@ -7,6 +7,7 @@ const trafficView = (() => {
   const filterKeys = {apps:'app', categories:'category', backends:'backend'};
   const labels = {app:'应用', category:'分类', backend:'出口'};
   const filters = {app:'', category:'', backend:''};
+  const MUTED_ROWS = new Set(['未识别', '未识别（仅 IP）', '未识别（网关采样）', 'IP 地址']);
   let range = '7', day = '', dimension = 'apps', limit = 10;
   let sourceApp = '', sourceLimit = 5, domainLimit = 5;
   let codexMode = false, sessionLimit = 10;
@@ -54,22 +55,34 @@ const trafficView = (() => {
     const {named, identified, relay, inferred} = data.coverage;
     elem('coverage').textContent = total ?
       '有域名 ' + percent(named, total) + '　应用已确认 ' + percent(identified, total) : '';
-    const pending = [
-      relay && '中转待确认 ' + percent(relay, total),
-      inferred && '应用推测 ' + percent(inferred, total)
-    ].filter(Boolean).join('，');
+    const sampledRow = (data.apps || []).find(r => r.name === '未识别（网关采样）');
+    const sampledBytes = sampledRow ? volume(sampledRow) : 0;
+    const legacyEl = elem('legacy-note');
+    if (legacyEl) {
+      if (sampledBytes > 0 && total > 0) {
+        const suffix = data.native_metering
+          ? '；新版已切为原生应用与域名识别，不会再新增此类条目。'
+          : '；当前后台网关尚未切到原生统计，重启或升级后台网关后将自动改用逐连接识别。';
+        legacyEl.textContent = '说明：当前时段含 ' + bytes(sampledBytes) + '（' + percent(sampledBytes, total) +
+          '）旧版过渡采样记录' + suffix;
+        legacyEl.classList.remove('hidden');
+      } else {
+        legacyEl.textContent = '';
+        legacyEl.classList.add('hidden');
+      }
+    }
+    const extra = [
+      relay && '中转流量 ' + percent(relay, total),
+      inferred && '域名推测 ' + percent(inferred, total)
+    ].filter(Boolean).join(' · ');
     const hints = {
-      apps: [
-        !filters.app && '点应用看目的地。',
-        pending && pending + (relay && inferred ? '（可能重叠）。' : '。'),
-        data.apps.some(r => r.name === 'Codex 远控（采样）') && '被控后台按入口采样，可能漏计。'
-      ].filter(Boolean).join(''),
-      categories: '按用途归类。' + (filters.category ? '' : '点分类看目的地，可叠加应用和出口筛选。'),
-      destinations: '历史「IP 地址」无法还原域名。被控后台采样不采集域名。',
-      backends: '按连接实际使用的出口汇总。' + (filters.backend ? '' : '点出口看目的地。'),
-      routes: '直连表示代理软件选择了直连，未识别表示未匹配到节点。节点倍率不参与合计。'
+      apps: [!filters.app && '点击应用可下钻查看具体访问域名。', extra].filter(Boolean).join(' '),
+      categories: filters.category ? '已按分类筛选，可切换维度查看详情。' : '按服务用途归类，点击分类查看具体域名，可叠加应用与出口筛选。',
+      destinations: '按访问域名从高到低排列；历史纯 IP 连接无法事后反查域名。',
+      backends: filters.backend ? '已按出口筛选。' : '按连接实际使用的代理出口汇总，点击可查看该出口下的访问域名。',
+      routes: '展示 macOS 下 Clash Verge 实际命中的出站节点；未识别表示其他出口或未匹配到节点。'
     };
-    elem('hint').textContent = hints[dimension];
+    elem('hint').textContent = hints[dimension] || '';
   }
 
   function showRows() {
@@ -88,9 +101,12 @@ const trafficView = (() => {
         label = '<button class="app-link" data-' + key + '="' + label + '">' + label + ' ›</button>';
       if (dimension === 'destinations' && r.category)
         label += '<span class="traffic-category">' + esc(r.category) + '</span>';
-      if (r.name === 'Codex 远控（采样）' || r.name === 'Clash · Codex 远控 · 37482')
+      if (r.name === '未识别（网关采样）')
+        label += '<span class="traffic-category legacy">旧版历史</span>';
+      else if (r.name === 'Codex 远控（采样）' || r.name === 'Clash · Codex 远控 · 37482')
         label += '<span class="traffic-category">仅被控后台</span>';
-      return '<tr><td>' + label + '<i class="share" style="width:' + share + '%"></i></td>' +
+      const muted = MUTED_ROWS.has(r.name) ? ' muted' : '';
+      return '<tr><td>' + label + '<span class="share-track"><i class="share' + muted + '" style="width:' + share + '%"></i></span></td>' +
         '<td>' + bytes(r.down) + '</td><td>' + bytes(r.up) + '</td><td>' + bytes(volume(r)) + '</td>' +
         '<td>' + esc(percent(volume(r), total)) + '</td></tr>';
     }).join('') || '<tr><td class="empty" colspan="5">该时段暂无流量记录</td></tr>';
@@ -170,8 +186,15 @@ const trafficView = (() => {
       started_at && stamp(started_at) + ' 起',
       updated_at && stamp(updated_at) + ' 更新'
     ].filter(Boolean).join(' · ');
-    elem('source-total').textContent = total ?
-      '扩展记录 ' + bytes(total) + '　有域名 ' + percent(named, total) : '';
+    const sourceTotal = elem('source-total');
+    sourceTotal.textContent = error
+      ? '读取失败'
+      : total
+        ? '扩展记录 ' + bytes(total) + ' · 有域名 ' + percent(named, total)
+        : updated_at
+          ? '暂无记录'
+          : '等待首次采样';
+    sourceTotal.classList.toggle('warn', Boolean(error));
     elem('source-table').classList.toggle('hidden', !rows.length);
 
     const groups = new Map();
@@ -222,14 +245,18 @@ const trafficView = (() => {
     const elapsed = Math.floor(end - s.start);
     const duration = s.start && end && elapsed >= 0 ?
       [Math.floor(elapsed / 3600), Math.floor(elapsed / 60) % 60, elapsed % 60].map(pad).join(':') : '—';
-    const kind = s.reconnect == null ? '未知' : s.reconnect ? '重连' : '连接';
+    const kindBadge = s.reconnect == null
+      ? '<span class="pill-tag">未确认</span>'
+      : s.reconnect
+        ? '<span class="pill-tag warn">重连</span>'
+        : '<span class="pill-tag info">连接</span>';
     const attempts = s.attempts == null ? '' : detail('尝试 ' + s.attempts + ' 次');
     const history = [s.history_count != null && s.history_count + ' 次', s.partial && '不足 60 秒']
       .filter(Boolean).join(' · ');
     return '<tr><td>' + localTime(s.start) + '</td><td>' +
-      (open ? '未关闭' + detail('采样时') : s.end ? localTime(s.end) : '未知') +
+      (open ? '<span class="pill-tag live-dot">进行中</span>' : s.end ? localTime(s.end) : '未知') +
       '</td><td>' + duration + (open && duration !== '—' ? detail('截至采样') : '') +
-      '</td><td>' + kind + attempts + '</td><td>' + (open ? '待结算' : measured(s.bytes)) +
+      '</td><td>' + kindBadge + attempts + '</td><td>' + (open ? '待结算' : measured(s.bytes)) +
       '</td><td>' + measured(s.history_bytes) + (history ? detail(history) : '') + '</td></tr>';
   }
 
@@ -244,7 +271,7 @@ const trafficView = (() => {
       elem('codex-' + key.replace('_','-')).textContent = measured(c[key]);
     elem('codex-count').textContent = !c.updated_at ? '' : [
       c.session_count != null && c.session_count + ' 次连接',
-      c.reconnects != null && '其中确认重连 ' + c.reconnects + ' 次'
+      c.reconnects != null && '确认重连 ' + c.reconnects + ' 次'
     ].filter(Boolean).join(' · ');
     const sessions = c.sessions || [];
     const html = sessions.slice(0, sessionLimit).map(s => sessionRow(s, c.updated_at)).join('');

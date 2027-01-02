@@ -1,132 +1,718 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ProxyGate</title>
 <style>
-:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#202533;background:#f6f7f9;font-size:14px;--accent:#355cdd;--muted:#707888;--line:#e5e8ee}*{box-sizing:border-box}body{margin:0}button,input{font:inherit}button{border:1px solid #dce0e8;background:#fff;color:#394254;border-radius:7px;padding:9px 14px;cursor:pointer;transition:background .16s,transform .16s}button:hover{background:#edf1fc}button:active{transform:translateY(1px)}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button.quiet{border:0;background:transparent;padding:7px 10px}button.danger{color:#a13939}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #9ab0ff;outline-offset:2px}.shell{display:grid;grid-template-columns:176px minmax(0,1fr);min-height:100vh}aside{padding:32px 18px;background:#eef0f4;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:28px}.brand{font-size:21px;font-weight:700;letter-spacing:-.6px;display:flex;gap:9px;align-items:center}.brand b{font-size:26px;color:var(--accent)}.nav{display:grid;gap:6px}.nav button{text-align:left;background:transparent;border:0;padding:11px 12px;color:#737b8b}.nav button.selected{background:#e0e6f9;color:#294dcc;font-weight:600}.aside-bottom{margin-top:auto;font-size:12px;color:var(--muted);line-height:1.8}.main{padding:34px 36px 28px;max-width:1200px;width:100%;margin:auto}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:30px}h1{font-size:24px;margin:0;font-weight:650;letter-spacing:-.5px}h2{font-size:16px;margin:0}p{margin:8px 0;color:var(--muted);line-height:1.6}.sub{font-size:12px;color:var(--muted)}.live{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}.dot{height:7px;width:7px;border-radius:50%;background:#8c94a4}.live.good{color:#237751}.live.good .dot{background:#2a9567}.live.warn{color:#9b6624}.live.warn .dot{background:#ca902c}.route{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center;padding:0 0 28px;border-bottom:1px solid var(--line)}.eyebrow{font-size:12px;color:var(--muted);margin-bottom:8px}.exit{font-size:29px;font-weight:650;letter-spacing:-.9px;line-height:1.3;transition:color .2s}.route-footer{margin-top:12px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:10px;flex-wrap:wrap}.route-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.section-head{display:flex;align-items:center;justify-content:space-between;margin:28px 0 16px;gap:12px}.auto{font-size:12px;border-radius:5px;padding:6px 10px}.auto.active,.toggle-btn.active{color:#355cdd;background:#ebefff;border-color:#d7e0ff}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th{font-size:11px;font-weight:500;color:#8990a0;padding:0 10px 10px 0}td{padding:15px 10px 15px 0;border-top:1px solid var(--line)}td:last-child,th:last-child{text-align:right;padding-right:0;white-space:nowrap}.software{display:flex;gap:10px;align-items:center;font-weight:600}.monogram{width:31px;height:31px;background:#edf0f6;border:1px solid #e2e6ee;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#576580;font-size:13px}.row-selected .monogram{background:#e5ebff;color:var(--accent);border-color:#d5dfff}.port{font-variant-numeric:tabular-nums;color:#7d8595;font-size:12px}.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#858d9a}.status.good{color:#287f59}.status.warn{color:#9b6b30}.status:before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}.svc-list{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.svc-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;font-size:11px;font-weight:500;line-height:1;border:1px solid #e1e5ed;background:#f3f5f8;color:#6d7687;font-variant-numeric:tabular-nums}.svc-pill.ok{background:#eaf7f1;border-color:#cae9d8;color:#1e734d}.svc-pill.warn{background:#fff6e6;border-color:#efd8ad;color:#94621f}.svc-pill.fail{background:#fdf0f0;border-color:#f2cccc;color:#b23434}.svc-icon{width:13px;height:13px;flex:none;display:block}.svc-pill.ok .svc-icon-openai{color:#18202c}.svc-pill.warn .svc-icon-openai{color:#78511a}.svc-pill.fail .svc-icon-openai{color:#924040}.svc-mark{width:11px;height:11px;flex:none;display:block}.svc-reg{font-size:10px;font-weight:600;letter-spacing:.2px;opacity:.92}.svc-lat{font-size:11px;opacity:.88}.svc-note{margin-top:4px;font-size:11px;color:#7e8696}.svc-note.warn{color:#9b6b30}.svc-note.fail{color:#b23434}.badge{font-size:10px;color:var(--accent);margin-left:6px;font-weight:500}.row-actions{display:flex;gap:3px;justify-content:flex-end}.row-actions button{font-size:12px;padding:6px 8px}.empty{text-align:center;padding:40px;color:var(--muted)}.check{display:flex;align-items:center;gap:8px;font-size:13px;color:#626d80;cursor:pointer}.check input{accent-color:var(--accent);height:15px;width:15px}.diagnostic{margin-top:28px;padding-top:18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)}.note{background:#fff7e8;border:1px solid #eadbc0;border-radius:7px;padding:11px 14px;font-size:13px;color:#8b682f;margin-top:16px;line-height:1.5}.hidden{display:none!important}details{margin-top:24px;color:var(--muted);font-size:12px}summary{cursor:pointer;padding:8px 0}pre{font-family:ui-monospace,monospace;font-size:11px;max-height:190px;overflow:auto;background:#edf0f5;padding:14px;border-radius:6px;line-height:1.8;white-space:pre-wrap}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 0;border-bottom:1px solid var(--line)}.setting-row h2{font-size:14px}.setting-row p{font-size:12px}.setting-actions{display:flex;gap:8px}.settings-intro{margin-bottom:12px}.address{font-family:ui-monospace,monospace;font-size:13px}.input{border:1px solid #d6dce7;border-radius:6px;background:#fff;padding:10px 12px;width:100%;outline:none}.port-input{width:100px}.toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,10px);background:#202a40;color:white;box-shadow:0 6px 18px #202a4020;border-radius:8px;padding:12px 18px;opacity:0;transition:.2s;pointer-events:none;max-width:75vw;font-size:13px;z-index:10}.toast.show{opacity:1;transform:translate(-50%,0)}dialog{padding:26px;border:1px solid #e2e6ee;border-radius:12px;width:380px;box-shadow:0 24px 70px #17223d22}dialog::backdrop{background:#1f2a4333;backdrop-filter:blur(2px)}dialog h2{font-size:18px;margin-bottom:22px}label.field{display:grid;gap:7px;margin:15px 0;font-size:12px;color:#657084}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}.error{font-size:12px;color:#ad3d3d;min-height:18px}#page-settings{animation:appear .18s ease}#page-proxies{animation:appear .18s ease}@keyframes appear{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}@media(max-width:850px){.shell{grid-template-columns:142px 1fr}aside{padding:28px 14px}.main{padding:28px 23px}.brand{font-size:18px}.route{grid-template-columns:1fr}.route-actions{justify-content:flex-start}.exit{font-size:25px}.row-actions{flex-wrap:wrap}}
+:root{
+  color-scheme:light dark;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","PingFang SC","Helvetica Neue","Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif;
+  color:#1d1d1f;background:#f1f2f5;font-size:14px;
+  --bg-base:#f1f2f5;
+  --bg-surface-tint:linear-gradient(180deg,#f5f6f8 0%,#eceef2 100%);
+  --glass:rgba(255,255,255,.76);
+  --glass-strong:rgba(255,255,255,.88);
+  --glass-rail:rgba(255,255,255,.58);
+  --glass-subtle:rgba(0,0,0,.022);
+  --glass-control:rgba(255,255,255,.82);
+  --glass-control-hover:rgba(255,255,255,.98);
+  --glass-tray:rgba(0,0,0,.052);
+  --glass-edge:rgba(255,255,255,.92);
+  --hairline:rgba(0,0,0,.065);
+  --glass-ring:0 0 0 .5px rgba(0,0,0,.065),inset 0 1px 0 rgba(255,255,255,.95);
+  --glass-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.035);
+  --glass-shadow-sm:0 1px 2px rgba(0,0,0,.05),0 0 0 .5px rgba(0,0,0,.07),inset 0 1px 0 rgba(255,255,255,.95);
+  --accent:#0071e3;
+  --accent-hover:#0077ed;
+  --accent-soft:rgba(0,113,227,.09);
+  --accent-border:rgba(0,113,227,.22);
+  --text:#1d1d1f;--muted:#6e6e73;--subtle:#86868b;
+  --line:rgba(0,0,0,.065);--line-strong:rgba(0,0,0,.12);
+  --row-hover:rgba(0,0,0,.022);
+  --row-selected:rgba(0,113,227,.055);
+  --good:#1d7a46;--good-bg:rgba(40,167,85,.09);--good-border:rgba(40,167,85,.2);
+  --warn:#9a6200;--warn-bg:rgba(217,130,0,.1);--warn-border:rgba(217,130,0,.22);
+  --fail:#c2332c;--fail-bg:rgba(215,58,50,.09);--fail-border:rgba(215,58,50,.2);
+  --radius:16px;
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    color:#f5f5f7;background:#1c1c1e;
+    --bg-base:#1c1c1e;
+    --bg-surface-tint:linear-gradient(180deg,#202023 0%,#18181a 100%);
+    --glass:rgba(44,44,46,.72);
+    --glass-strong:rgba(54,54,58,.84);
+    --glass-rail:rgba(38,38,40,.66);
+    --glass-subtle:rgba(255,255,255,.035);
+    --glass-control:rgba(255,255,255,.09);
+    --glass-control-hover:rgba(255,255,255,.15);
+    --glass-tray:rgba(255,255,255,.075);
+    --glass-edge:rgba(255,255,255,.14);
+    --hairline:rgba(255,255,255,.08);
+    --glass-ring:0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12);
+    --glass-shadow:0 2px 6px rgba(0,0,0,.28),0 10px 28px rgba(0,0,0,.22);
+    --glass-shadow-sm:0 1px 3px rgba(0,0,0,.26),inset 0 1px 0 rgba(255,255,255,.12);
+    --accent:#0a84ff;
+    --accent-hover:#2591ff;
+    --accent-soft:rgba(10,132,255,.16);
+    --accent-border:rgba(10,132,255,.32);
+    --text:#f5f5f7;--muted:#a1a1a6;--subtle:#8e8e93;
+    --line:rgba(255,255,255,.085);--line-strong:rgba(255,255,255,.15);
+    --row-hover:rgba(255,255,255,.04);
+    --row-selected:rgba(10,132,255,.13);
+    --good:#32d74b;--good-bg:rgba(50,215,75,.14);--good-border:rgba(50,215,75,.28);
+    --warn:#ffd60a;--warn-bg:rgba(255,214,10,.14);--warn-border:rgba(255,214,10,.26);
+    --fail:#ff453a;--fail-bg:rgba(255,69,58,.15);--fail-border:rgba(255,69,58,.28);
+  }
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0;color:var(--text);background-color:var(--bg-base);
+  background-image:var(--bg-surface-tint);background-attachment:fixed;
+  -webkit-font-smoothing:antialiased;
+}
+button,input{font:inherit}
+button{
+  border:0;
+  background:var(--glass-control);
+  backdrop-filter:blur(16px) saturate(135%);-webkit-backdrop-filter:blur(16px) saturate(135%);
+  color:var(--text);border-radius:999px;padding:7px 14px;cursor:pointer;font-size:13px;font-weight:500;
+  box-shadow:var(--glass-shadow-sm);
+  transition:background .15s ease,color .15s ease,box-shadow .15s ease,transform .12s ease;
+}
+button:hover{background:var(--glass-control-hover)}
+button:active{transform:scale(.98)}
+button:disabled{opacity:.42;cursor:default;transform:none;box-shadow:none}
+button.primary{
+  background:var(--accent);color:#fff;
+  box-shadow:0 1px 2px rgba(0,0,0,.12),inset 0 1px 0 rgba(255,255,255,.22);
+}
+button.primary:hover{background:var(--accent-hover)}
+button.quiet{
+  background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;
+  box-shadow:none;padding:6px 10px;color:var(--muted);
+}
+button.quiet:hover{background:var(--glass-tray);color:var(--text);box-shadow:none}
+button.danger{color:var(--fail)}
+button.danger:hover{background:var(--fail-bg);color:var(--fail)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2.5px solid rgba(0,113,227,.5);outline-offset:2px}
+
+.shell{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:100vh}
+aside{
+  margin:14px 0 14px 14px;padding:18px 10px 14px;
+  height:calc(100vh - 28px);position:sticky;top:14px;
+  border-radius:20px;
+  background:var(--glass-rail);
+  backdrop-filter:blur(28px) saturate(140%);-webkit-backdrop-filter:blur(28px) saturate(140%);
+  border:1px solid var(--glass-edge);
+  box-shadow:var(--glass-shadow),var(--glass-ring);
+  display:flex;flex-direction:column;gap:18px;
+}
+.brand{
+  font-size:16.5px;font-weight:660;letter-spacing:-.35px;display:flex;gap:9px;
+  align-items:center;padding:4px 10px;color:var(--text);
+}
+.brand-mark{
+  width:27px;height:27px;border-radius:8px;
+  background:var(--accent);color:#fff;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:14.5px;font-weight:700;flex:none;
+  box-shadow:0 1px 3px rgba(0,0,0,.14),inset 0 1px 0 rgba(255,255,255,.25);
+}
+.nav{display:grid;gap:3px}
+.nav button{
+  text-align:left;background:transparent;padding:8px 11px;
+  backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none;
+  color:var(--muted);display:flex;align-items:center;gap:9px;border-radius:11px;
+  font-size:13.5px;font-weight:500;
+}
+.nav button:hover{background:var(--glass-subtle);color:var(--text);box-shadow:none}
+.nav button.selected{
+  background:var(--glass-strong);color:var(--text);font-weight:600;
+  box-shadow:var(--glass-shadow-sm);
+}
+.nav-icon{width:16px;height:16px;flex:none;opacity:.72}
+.nav button.selected .nav-icon{opacity:1;color:var(--accent)}
+.aside-bottom{
+  margin-top:auto;padding:11px 10px 2px;border-top:1px solid var(--line);
+  font-size:12px;color:var(--subtle);display:flex;align-items:center;justify-content:space-between;
+}
+
+.main{padding:26px 32px 34px;max-width:1100px;width:100%;margin:0 auto;min-width:0}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px;flex-wrap:wrap}
+h1{font-size:23px;margin:0;font-weight:680;letter-spacing:-.5px}
+h2{font-size:15px;margin:0;font-weight:610;letter-spacing:-.1px}
+p{margin:4px 0 0;color:var(--muted);line-height:1.55}
+.sub{font-size:12px;color:var(--muted)}
+
+.card,.settings-card,.card-disclosure{
+  background:var(--glass);
+  backdrop-filter:blur(24px) saturate(130%);-webkit-backdrop-filter:blur(24px) saturate(130%);
+  border:1px solid var(--glass-edge);
+  border-radius:var(--radius);
+  box-shadow:var(--glass-shadow),var(--glass-ring);
+}
+.card-body{padding:20px 22px}
+.card-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:14px 22px;border-bottom:1px solid var(--line);flex-wrap:wrap;
+}
+.card-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 22px;border-top:1px solid var(--line);background:var(--glass-subtle);
+  border-radius:0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);flex-wrap:wrap;
+}
+
+.live{
+  display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:520;
+  padding:5px 12px;border-radius:999px;
+  background:var(--glass-control);color:var(--muted);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  box-shadow:var(--glass-shadow-sm);
+}
+.dot{height:7px;width:7px;border-radius:50%;background:#98989d;flex:none}
+.live.good{color:var(--good);background:var(--good-bg);box-shadow:inset 0 0 0 .5px var(--good-border)}
+.live.good .dot{background:#28a755}
+.live.warn{color:var(--warn);background:var(--warn-bg);box-shadow:inset 0 0 0 .5px var(--warn-border)}
+.live.warn .dot{background:#d98200}
+
+.route-card{margin-bottom:16px;background:var(--glass-strong)}
+.route{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:18px;align-items:center}
+.eyebrow{font-size:12px;color:var(--subtle);font-weight:520;margin-bottom:5px}
+.exit-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.exit{font-size:26px;font-weight:680;letter-spacing:-.65px;line-height:1.22}
+.mode-tag{
+  font-size:11.5px;font-weight:520;padding:3px 9px;border-radius:999px;
+  background:var(--glass-tray);color:var(--muted);
+}
+.route-footer{margin-top:11px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.addr-pill{
+  font-family:ui-monospace,SFMono-Regular,Menlo,"Cascadia Mono",Consolas,monospace;font-size:12px;
+  background:var(--glass-tray);border-radius:999px;padding:3px 10px;color:var(--text);
+}
+.route-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+
+.auto{font-size:12px;padding:5px 12px}
+.auto.active,.toggle-btn.active{
+  color:var(--accent);background:var(--accent-soft);
+  box-shadow:inset 0 0 0 .5px var(--accent-border);
+}
+.table-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+th{font-size:11.5px;font-weight:540;color:var(--subtle);padding:11px 12px}
+th:first-child,td:first-child{padding-left:22px}
+th:last-child,td:last-child{text-align:right;padding-right:22px;white-space:nowrap}
+td{padding:13px 12px;border-top:1px solid var(--line)}
+#rows tr{transition:background .12s}
+#rows tr:hover{background:var(--row-hover)}
+#rows tr.row-selected{background:var(--row-selected)}
+.software{display:flex;gap:10px;align-items:center;font-weight:580}
+.monogram{
+  width:30px;height:30px;background:var(--glass-tray);
+  border-radius:9px;display:flex;align-items:center;justify-content:center;
+  color:var(--muted);font-size:12.5px;font-weight:640;flex:none;
+}
+.row-selected .monogram{background:var(--accent-soft);color:var(--accent)}
+.port{font-family:ui-monospace,SFMono-Regular,Menlo,"Cascadia Mono",Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--muted);font-size:12.5px}
+.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--subtle)}
+.status.good{color:var(--good)}
+.status.warn{color:var(--warn)}
+.status:before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.svc-list{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.svc-pill{
+  display:inline-flex;align-items:center;gap:4px;padding:3.5px 9px;border-radius:999px;
+  font-size:11.5px;font-weight:520;line-height:1.1;border:.5px solid var(--line-strong);
+  background:var(--glass-control);color:var(--muted);font-variant-numeric:tabular-nums;
+}
+.svc-pill.ok{background:var(--good-bg);border-color:var(--good-border);color:var(--good)}
+.svc-pill.warn{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn)}
+.svc-pill.fail{background:var(--fail-bg);border-color:var(--fail-border);color:var(--fail)}
+.svc-icon{width:13px;height:13px;flex:none;display:block}
+.svc-pill.ok .svc-icon-openai{color:var(--text)}
+.svc-pill.warn .svc-icon-openai{color:var(--warn)}
+.svc-pill.fail .svc-icon-openai{color:var(--fail)}
+.svc-mark{width:11px;height:11px;flex:none;display:block}
+.svc-reg{font-size:10.5px;font-weight:620;letter-spacing:.15px;opacity:.92}
+.svc-lat{font-size:11px;opacity:.85}
+.svc-note{margin-top:4px;font-size:11.5px;color:var(--muted)}
+.svc-note.warn{color:var(--warn)}
+.svc-note.fail{color:var(--fail)}
+.badge{
+  font-size:10.5px;color:var(--accent);background:var(--accent-soft);
+  padding:2px 7px;border-radius:999px;margin-left:7px;font-weight:550;
+}
+.row-actions{display:flex;gap:5px;justify-content:flex-end}
+.row-actions button{font-size:12px;padding:5px 11px}
+.empty{text-align:center;padding:34px 20px;color:var(--muted)}
+
+/* Restrained macOS toggle switch */
+.switch-label{display:inline-flex;align-items:center;gap:9px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
+.switch{position:relative;display:inline-flex;align-items:center;cursor:pointer;flex:none}
+.switch input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.switch-track{
+  width:40px;height:23px;border-radius:999px;
+  background:rgba(120,120,128,.24);
+  position:relative;display:inline-block;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.1);
+  transition:background .18s cubic-bezier(.22,1,.36,1);
+}
+.switch-track::after{
+  content:"";position:absolute;top:2.5px;left:2.5px;width:18px;height:18px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.22);
+  transition:transform .18s cubic-bezier(.22,1,.36,1);
+}
+.switch input:checked + .switch-track{background:var(--accent)}
+.switch input:checked + .switch-track::after{transform:translateX(17px)}
+.switch input:focus-visible + .switch-track{outline:2.5px solid rgba(0,113,227,.5);outline-offset:2px}
+.switch input:disabled + .switch-track{opacity:.45;cursor:default}
+
+.card-disclosure{margin-top:16px;overflow:hidden}
+.card-disclosure > summary{
+  list-style:none;cursor:pointer;padding:13px 20px;font-size:13px;font-weight:580;
+  color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:12px;
+  user-select:none;transition:background .12s;
+}
+.card-disclosure > summary:hover{background:var(--glass-subtle)}
+.card-disclosure > summary::-webkit-details-marker{display:none}
+.card-disclosure > summary::after{
+  content:"›";font-size:16px;color:var(--subtle);transition:transform .16s ease;line-height:1;margin-left:auto;
+}
+.card-disclosure[open] > summary::after{transform:rotate(90deg)}
+.card-disclosure[open] > summary{border-bottom:1px solid var(--line)}
+.summary-meta{font-size:12px;font-weight:450;color:var(--muted);margin-left:8px}
+.disclosure-body{padding:16px 20px}
+pre{
+  font-family:ui-monospace,SFMono-Regular,Menlo,"Cascadia Mono",Consolas,monospace;font-size:11.5px;max-height:210px;
+  overflow:auto;background:var(--glass-tray);padding:13px 15px;border-radius:11px;line-height:1.75;
+  white-space:pre-wrap;margin:0;color:var(--text);border:.5px solid var(--line);
+}
+
+.note{
+  background:var(--warn-bg);border:.5px solid var(--warn-border);border-radius:12px;
+  padding:10px 14px;font-size:12.5px;color:var(--warn);margin-bottom:16px;line-height:1.55;
+}
+.hidden{display:none!important}
+
+/* Settings grouped cards */
+.settings-group-title{
+  font-size:12px;font-weight:580;color:var(--subtle);
+  margin:20px 0 8px 6px;
+}
+.settings-group-title:first-of-type{margin-top:0}
+.settings-card{overflow:hidden}
+.setting-row{
+  display:flex;align-items:center;justify-content:space-between;gap:20px;
+  padding:15px 22px;border-top:1px solid var(--line);
+}
+.setting-row:first-child{border-top:0}
+.setting-row h2{font-size:14px;font-weight:580}
+.setting-row p{font-size:12.5px;color:var(--muted);margin:3px 0 0}
+.setting-actions{display:flex;align-items:center;gap:10px;flex:none}
+.address{font-family:ui-monospace,SFMono-Regular,Menlo,"Cascadia Mono",Consolas,monospace;font-size:12.5px;color:var(--text)}
+.input{
+  border:.5px solid var(--line-strong);border-radius:10px;
+  background:var(--glass-control);color:var(--text);
+  padding:7px 11px;width:100%;outline:none;font-size:13px;
+  transition:border-color .15s,background .15s;
+}
+.input:focus{border-color:var(--accent);background:var(--glass-control-hover)}
+.port-input{width:92px;text-align:center;font-variant-numeric:tabular-nums}
+.settings-advanced .disclosure-body{padding:0}
+.settings-footer{
+  margin-top:18px;padding:12px 18px;display:flex;align-items:center;justify-content:space-between;
+  gap:14px;border-radius:14px;background:var(--glass-subtle);
+  border:.5px solid var(--line);font-size:12.5px;color:var(--muted);
+}
+
+.toast{
+  position:fixed;bottom:24px;left:50%;transform:translate(-50%,10px);
+  background:rgba(28,28,30,.86);color:#fff;
+  backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border:.5px solid rgba(255,255,255,.14);
+  box-shadow:0 8px 24px rgba(0,0,0,.18);
+  border-radius:999px;padding:9px 18px;opacity:0;transition:.18s ease;
+  pointer-events:none;max-width:75vw;font-size:13px;z-index:20;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+dialog{
+  padding:24px;border:1px solid var(--glass-edge);border-radius:20px;width:392px;
+  background:var(--glass-strong);
+  backdrop-filter:blur(32px) saturate(140%);-webkit-backdrop-filter:blur(32px) saturate(140%);
+  box-shadow:0 20px 56px rgba(0,0,0,.16),var(--glass-ring);color:var(--text);
+}
+dialog::backdrop{background:rgba(0,0,0,.18);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+dialog h2{font-size:17px;margin-bottom:18px;font-weight:640}
+label.field{display:grid;gap:6px;margin:14px 0;font-size:12.5px;color:var(--muted);font-weight:500}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+.error{font-size:12px;color:var(--fail);min-height:18px}
+
+#page-settings,#page-proxies{animation:appear .15s ease}
+@keyframes appear{from{opacity:.7;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(max-width:850px){
+  .shell{grid-template-columns:168px minmax(0,1fr)}
+  aside{margin:10px 0 10px 10px;padding:14px 8px;height:calc(100vh - 20px);top:10px;border-radius:16px}
+  .main{padding:20px 18px}
+  .route{grid-template-columns:1fr}
+  .route-actions{justify-content:flex-start}
+  .exit{font-size:23px}
+  .row-actions{flex-wrap:wrap}
+  .setting-row{flex-direction:column;align-items:flex-start;gap:12px}
+}
 </style><link rel="stylesheet" href="traffic.css"></head><body>
-<div class="shell"><aside><div class="brand"><b>⇄</b>ProxyGate</div><nav class="nav" aria-label="主导航"><button id="nav-proxies" class="selected">代理软件</button><button id="nav-traffic">流量统计</button><button id="nav-settings">设置与接入</button></nav><div class="aside-bottom"><div id="platform">正在连接…</div></div></aside>
-<main class="main"><section id="page-proxies"><header><h1>代理软件</h1><div id="live" class="live"><i class="dot"></i><span>连接管理服务</span></div></header>
-<div class="route"><div><div class="eyebrow">当前出口</div><div class="exit" id="exit">正在读取</div><div class="route-footer"><span id="mode">—</span><span>·</span><span id="address" class="address">—</span><span id="exit-services" class="svc-list hidden"></span></div></div><div class="route-actions"><button id="toggle-terminal" class="toggle-btn">终端代理：已关</button><button id="probe">立即探测</button><button id="toggle-gateway" class="primary">启动网关</button></div></div>
-<div id="notice" role="status" class="note hidden"></div>
-<div class="section-head"><div style="display:flex;align-items:center;gap:12px"><h2>软件列表</h2><button id="auto" class="auto">自动选择</button></div><button id="add" class="primary">＋ 添加软件</button></div>
-<div class="table-wrap"><table><thead><tr><th style="width:30%">软件</th><th>本地端口</th><th>连接状态</th><th>操作</th></tr></thead><tbody id="rows"><tr><td colspan="4" class="empty">正在连接管理服务</td></tr></tbody></table></div>
-<div class="section-head"><label class="check"><input type="checkbox" id="discover">自动发现本机代理</label><span class="sub" id="count"></span></div>
-<div class="diagnostic"><span id="bridge-summary">正在读取应用接入状态</span><button class="quiet" id="go-settings">查看接入 →</button></div>
-<details><summary>运行日志</summary><pre id="logs">暂无日志</pre></details></section>
-<section id="page-traffic" class="hidden" aria-labelledby="traffic-title">
-  <header>
-    <div class="traffic-title-group">
-      <h1 id="traffic-title">流量统计</h1>
-      <div class="traffic-controls" id="traffic-views" role="group" aria-label="统计视图">
-        <button id="traffic-overview-button" aria-pressed="true" aria-controls="traffic-content">总览</button>
-        <button id="traffic-codex-button" aria-pressed="false" aria-controls="traffic-codex">Codex</button>
+<div class="shell">
+  <aside>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">⇄</span>ProxyGate</div>
+    <nav class="nav" aria-label="主导航">
+      <button id="nav-proxies" class="selected">
+        <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 6.5h14M13.5 3.5L17 6.5l-3.5 3M17 13.5H3M6.5 10.5L3 13.5l3.5 3"/></svg>
+        <span>代理软件</span>
+      </button>
+      <button id="nav-traffic">
+        <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v-5M10 16V5M16 16V9"/></svg>
+        <span>流量统计</span>
+      </button>
+      <button id="nav-settings">
+        <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h8m4 0h-1m-11 8h1m4 0h7"/><circle cx="13.5" cy="6" r="1.8"/><circle cx="7.5" cy="14" r="1.8"/></svg>
+        <span>设置与接入</span>
+      </button>
+    </nav>
+    <div class="aside-bottom"><span id="platform">正在连接…</span></div>
+  </aside>
+
+  <main class="main">
+    <section id="page-proxies">
+      <header>
+        <h1>代理软件</h1>
+        <div id="live" class="live"><i class="dot"></i><span>连接管理服务</span></div>
+      </header>
+
+      <div id="notice" role="status" class="note hidden"></div>
+
+      <div class="card route-card">
+        <div class="card-body route">
+          <div>
+            <div class="eyebrow">当前出口</div>
+            <div class="exit-line">
+              <div class="exit" id="exit">正在读取</div>
+              <span id="mode" class="mode-tag">—</span>
+            </div>
+            <div class="route-footer">
+              <span id="address" class="addr-pill">—</span>
+              <span id="exit-services" class="svc-list hidden"></span>
+            </div>
+          </div>
+          <div class="route-actions">
+            <button id="toggle-terminal" class="toggle-btn">终端代理：已关</button>
+            <button id="probe">立即探测</button>
+            <button id="toggle-gateway" class="primary">启动网关</button>
+          </div>
+        </div>
       </div>
-    </div>
-    <div class="traffic-controls" id="traffic-periods" role="group" aria-label="统计日期">
-      <button data-period="1">今天</button><button data-period="yesterday">昨天</button>
-      <button data-period="7" aria-pressed="true">近 7 天</button><button data-period="30">近 30 天</button>
-      <input id="traffic-date" type="date" aria-label="查看指定日期">
-    </div>
-  </header>
-  <div class="traffic-scope" id="traffic-overview-scope">
-    <span>本机网关 TCP（含自检）及已启用的被控后台采样。扣量以服务商为准。</span>
-    <span id="traffic-record"></span>
-  </div>
-  <div class="hidden" id="traffic-filters" role="group" aria-label="当前筛选">
-    <button data-remove="app" class="hidden"></button>
-    <button data-remove="category" class="hidden"></button>
-    <button data-remove="backend" class="hidden"></button>
-    <button id="traffic-clear">清除筛选</button>
-  </div>
-  <div id="traffic-message" role="status" class="hidden"></div>
-  <section id="traffic-codex" class="hidden" aria-label="Codex 流量">
-    <div class="traffic-scope">
-      <span><span id="traffic-codex-period"></span>　仅按日期统计。不同来源可能重叠，请勿相加。</span>
-      <span id="traffic-codex-record"></span>
-    </div>
-    <div class="note hidden" role="status" id="traffic-codex-status"></div>
-    <table id="traffic-codex-breakdown" aria-label="Codex 四类流量及统计依据">
-      <tbody>
-        <tr><th scope="row">本地任务</th><td id="traffic-codex-local"></td>
-          <td>按网关直接识别的本机 Codex 请求估算，可能包含后台任务。</td></tr>
-        <tr><th scope="row">主动远控</th><td id="traffic-codex-remote"></td>
-          <td>Mac 控制其他设备。按握手时间与扩展记录唯一匹配，连接结束后估算。</td></tr>
-        <tr><th scope="row">被控后台</th><td id="traffic-codex-hosted"></td>
-          <td>37482 入口采样，可能包含其他后台请求，也可能漏计。</td></tr>
-      </tbody>
-      <tbody>
-        <tr><th scope="rowgroup" rowspan="2">其他未确认</th><td id="traffic-codex-other"></td>
-          <td>扩展中未匹配到主动远控的 Codex 记录。</td></tr>
-        <tr><td id="traffic-codex-other-gateway"></td><td>网关中用途未确认的 Codex 记录。</td></tr>
-      </tbody>
-    </table>
-    <div class="section-head">
-      <h2 id="traffic-codex-sessions-title">主动远控明细</h2>
-      <span id="traffic-codex-count" class="traffic-scope"></span>
-    </div>
-    <div class="traffic-scope" id="traffic-codex-hint">按本地结束日归属，结束时间未知时按握手日。握手后 60 秒内的历史响应不与流量相加。横线表示未知或未采集。</div>
-    <table id="traffic-codex-sessions" aria-labelledby="traffic-codex-sessions-title">
-      <thead><tr><th>开始</th><th>结束</th><th>时长</th><th>连接类型</th><th>网络流量</th><th>历史响应</th></tr></thead>
-      <tbody id="traffic-codex-rows"></tbody>
-    </table>
-    <button class="quiet hidden" id="traffic-codex-more"></button>
-  </section>
-  <div id="traffic-content" class="hidden">
-    <div class="traffic-overview">
-      <div><span id="traffic-range">收发合计</span><strong id="traffic-total"></strong></div>
-      <div><span><i class="traffic-down"></i>下载</span><strong id="traffic-down"></strong></div>
-      <div><span><i class="traffic-up"></i>上传</span><strong id="traffic-up"></strong></div>
-    </div>
-    <div class="traffic-scope traffic-chart-meta">
-      <span id="traffic-coverage"></span>
-      <span id="traffic-point"></span>
-    </div>
-    <div id="traffic-chart" role="group" aria-label="每日流量"></div>
-    <div class="section-head">
-      <h2>流量明细</h2>
-      <div class="traffic-controls" id="traffic-dimensions" role="group" aria-label="汇总方式">
-        <button data-dimension="apps" aria-pressed="true">应用</button>
-        <button data-dimension="categories">分类</button>
-        <button data-dimension="destinations">目的地</button>
-        <button data-dimension="backends">出口</button>
-        <button data-dimension="routes">节点</button>
+
+      <div class="card">
+        <div class="card-head">
+          <div style="display:flex;align-items:center;gap:10px">
+            <h2>软件列表</h2>
+            <button id="auto" class="auto">自动选择</button>
+          </div>
+          <button id="add" class="primary">＋ 添加软件</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th style="width:28%">软件</th><th style="width:12%">本地端口</th><th>连接状态</th><th>操作</th></tr></thead>
+            <tbody id="rows"><tr><td colspan="4" class="empty">正在连接管理服务</td></tr></tbody>
+          </table>
+        </div>
+        <div class="card-foot">
+          <label class="switch-label">
+            <span class="switch"><input type="checkbox" id="discover"><span class="switch-track"></span></span>
+            <span>自动发现本机代理</span>
+          </label>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <span class="sub" id="count"></span>
+            <span class="sub">·</span>
+            <span class="sub" id="bridge-summary">正在读取应用接入状态</span>
+            <button class="quiet" id="go-settings" style="padding:4px 8px;font-size:12px">查看接入 →</button>
+          </div>
+        </div>
       </div>
-    </div>
-    <div class="traffic-scope" id="traffic-hint"></div>
-    <table id="traffic-ranking" aria-label="按总流量从高到低排列">
-      <thead><tr><th id="traffic-column">应用</th><th>下载</th><th>上传</th><th>合计 ↓</th><th>占比</th></tr></thead>
-      <tbody id="traffic-rows"></tbody>
-    </table>
-    <button class="quiet hidden" id="traffic-more"></button>
-    <section id="traffic-source" class="hidden" aria-labelledby="traffic-source-title">
-      <div class="section-head">
-        <h2 id="traffic-source-title">中转来源对照</h2>
-        <strong id="traffic-source-total"></strong>
-      </div>
-      <div class="traffic-scope"><span>Mac 扩展只记录部分连接，按结束时间归入所选日期（<span id="traffic-source-period"></span>）。与网关记录可能重叠，请勿相加。</span></div>
-      <div class="traffic-scope">
-        <span>不受上方应用、分类和出口筛选影响。</span>
-        <span id="traffic-source-record"></span>
-      </div>
-      <div id="traffic-source-status" role="status" class="hidden"></div>
-      <table id="traffic-source-table" aria-label="中转来源按应用汇总，展开查看域名">
-        <thead><tr><th>应用</th><th>域名</th><th>分类</th><th>合计 ↓</th></tr></thead>
-        <tbody id="traffic-source-rows"></tbody>
-      </table>
-      <button class="quiet hidden" id="traffic-source-more"></button>
+
+      <details class="card-disclosure">
+        <summary><span>运行日志</span></summary>
+        <div class="disclosure-body"><pre id="logs">暂无日志</pre></div>
+      </details>
     </section>
-  </div>
-</section>
-<section id="page-settings" class="hidden"><header><h1>设置与接入</h1><span class="sub">在这台电脑上</span></header>
-<div class="setting-row"><div><h2>统一代理入口</h2><p id="settings-address" class="address">—</p><p id="system-summary"></p></div><div class="setting-actions"><input id="listen-port" class="input port-input" type="number" min="1" max="65535" aria-label="网关端口"><button id="save-port">保存端口</button></div></div>
-<div class="setting-row"><div><h2>开机运行</h2><p>登录后启动代理管理与后台网关</p></div><label class="check"><input type="checkbox" id="autostart">开启</label></div>
-<div class="setting-row" id="bridge-row"><div><h2>应用定向接入</h2><p id="bridge-detail">正在读取</p><p id="shadow-detail"></p></div><button id="reconnect">重连接入</button></div>
-<div class="setting-row" id="terminal-row"><div><h2>终端代理（curl / pip 等）</h2><p id="terminal-detail">正在读取</p><p id="terminal-shell-detail" class="sub"></p></div><div class="setting-actions"><button id="terminal-shell-action" class="quiet hidden">接入 zsh</button><label class="check"><input type="checkbox" id="terminal-proxy">开启</label></div></div>
-<div class="setting-row" id="tun-row"><div><h2>清理 TUN 路由残余</h2><p>误开 Clash TUN 导致国内打不开或飞鸟测速全红时，一键清理假 IP 路由并恢复系统代理</p></div><button id="purge-tun">一键清理</button></div>
-<div class="setting-row"><div><h2>软件配置</h2><p>导入软件列表与选择偏好，保留本机入口</p></div><div class="setting-actions"><button id="import">导入</button><button id="export">导出</button></div></div>
-<div class="setting-row" id="update-row"><div><h2>软件更新</h2><p id="update-detail">从 GitHub Releases 检查并一键安装最新桌面版</p></div><div class="setting-actions"><button id="check-update">检查更新</button><button id="apply-update" class="primary hidden">立即更新</button></div></div>
-<div class="setting-row"><div><h2>诊断文件</h2><p>配置、运行状态与网关日志</p></div><button id="open-data">打开文件夹</button></div>
-<div class="setting-row"><div><h2>退出管理界面</h2><p>后台代理继续运行；关闭窗口会收起到托盘</p></div><button id="quit" class="quiet">退出界面</button></div>
-</section></main></div>
-<dialog id="edit-dialog"><form id="edit-form"><h2 id="dialog-title">添加代理软件</h2><input type="hidden" id="old-port"><label class="field">软件名称<input id="edit-name" class="input" maxlength="60" autocomplete="off" required placeholder="例如 Clash、宝可梦"></label><label class="field">本地 HTTP / 混合代理端口<input id="edit-port" class="input" type="number" min="1" max="65535" required placeholder="例如 7890"></label><div class="error" id="form-error" role="alert"></div><div class="dialog-actions"><button type="button" id="cancel-edit">取消</button><button type="submit" id="save-backend" class="primary">保存</button></div></form></dialog>
+
+    <section id="page-traffic" class="hidden" aria-labelledby="traffic-title">
+      <header>
+        <div class="traffic-title-group">
+          <h1 id="traffic-title">流量统计</h1>
+          <div class="traffic-controls" id="traffic-views" role="group" aria-label="统计视图">
+            <button id="traffic-overview-button" aria-pressed="true" aria-controls="traffic-content">总览</button>
+            <button id="traffic-codex-button" aria-pressed="false" aria-controls="traffic-codex">Codex</button>
+          </div>
+        </div>
+        <div class="traffic-controls" id="traffic-periods" role="group" aria-label="统计日期">
+          <button data-period="1">今天</button><button data-period="yesterday">昨天</button>
+          <button data-period="7" aria-pressed="true">近 7 天</button><button data-period="30">近 30 天</button>
+          <input id="traffic-date" type="date" aria-label="查看指定日期">
+        </div>
+      </header>
+
+      <div class="traffic-scope" id="traffic-overview-scope">
+        <span>按本机实际经网关转发的 TCP 流量统计，节点倍率扣量以服务商为准。</span>
+        <span id="traffic-record"></span>
+      </div>
+
+      <div class="hidden" id="traffic-filters" role="group" aria-label="当前筛选">
+        <button data-remove="app" class="hidden"></button>
+        <button data-remove="category" class="hidden"></button>
+        <button data-remove="backend" class="hidden"></button>
+        <button id="traffic-clear">清除筛选</button>
+      </div>
+
+      <div id="traffic-message" role="status" class="hidden"></div>
+
+      <section id="traffic-codex" class="hidden" aria-label="Codex 流量">
+        <div class="traffic-scope">
+          <span><span id="traffic-codex-period"></span> · 仅按日期统计（不同来源可能重叠，不相加）</span>
+          <span id="traffic-codex-record"></span>
+        </div>
+        <div class="note hidden" role="status" id="traffic-codex-status"></div>
+
+        <div id="traffic-codex-breakdown" class="codex-grid" role="region" aria-label="Codex 四类流量汇总">
+          <div class="card codex-kpi">
+            <span class="codex-kpi-label">本地任务</span>
+            <strong class="codex-kpi-val" id="traffic-codex-local">—</strong>
+            <span class="codex-kpi-sub">本机 Codex 编程与对话请求</span>
+          </div>
+          <div class="card codex-kpi">
+            <span class="codex-kpi-label">主动远控</span>
+            <strong class="codex-kpi-val" id="traffic-codex-remote">—</strong>
+            <span class="codex-kpi-sub">本机远控其他设备的已结束会话</span>
+          </div>
+          <div class="card codex-kpi">
+            <span class="codex-kpi-label">被控后台</span>
+            <strong class="codex-kpi-val" id="traffic-codex-hosted">—</strong>
+            <span class="codex-kpi-sub">独立 37482 入口的后台远控采样</span>
+          </div>
+          <div class="card codex-kpi codex-kpi-split">
+            <span class="codex-kpi-label">未归类参考</span>
+            <div class="codex-subrows">
+              <div><span>中转扩展未匹配</span><strong id="traffic-codex-other">—</strong></div>
+              <div><span>网关其他 Codex</span><strong id="traffic-codex-other-gateway">—</strong></div>
+            </div>
+            <span class="codex-kpi-sub">未能确认归属的 Codex 相关记录</span>
+          </div>
+        </div>
+
+        <div class="card traffic-card">
+          <div class="card-head">
+            <h2 id="traffic-codex-sessions-title">主动远控明细</h2>
+            <span id="traffic-codex-count" class="sub"></span>
+          </div>
+          <div class="table-wrap">
+            <table id="traffic-codex-sessions" aria-labelledby="traffic-codex-sessions-title">
+              <thead><tr><th>开始</th><th>结束</th><th>时长</th><th>连接类型</th><th>网络流量</th><th>历史响应</th></tr></thead>
+              <tbody id="traffic-codex-rows"></tbody>
+            </table>
+          </div>
+          <button class="quiet hidden" id="traffic-codex-more"></button>
+        </div>
+
+        <details class="card-disclosure">
+          <summary><span>Codex 统计口径说明</span></summary>
+          <div class="disclosure-body traffic-help-list">
+            <p><strong>本地任务</strong>：网关直接识别到的本机 Codex 请求估算（含部分后台请求）。</p>
+            <p><strong>主动远控</strong>：Mac 控制其他设备时，按握手时间与 ProxyBridge 扩展日志唯一匹配的连接，连接结束后结算流量，按本地结束日归属；握手后 60 秒内的历史响应条数仅作参考，不与网络流量相加。</p>
+            <p><strong>被控后台</strong>：独立的 37482 入口采样，可能包含其他后台请求或漏计短连接。</p>
+            <p><strong>未归类参考</strong>：扩展或网关中无法明确对应到上述类别的 Codex 记录；横线表示未知或未采集。</p>
+          </div>
+        </details>
+      </section>
+
+      <div id="traffic-content" class="hidden">
+        <div class="card traffic-card">
+          <div class="card-body">
+            <div class="traffic-overview">
+              <div><span id="traffic-range">收发合计</span><strong id="traffic-total"></strong></div>
+              <div><span><i class="traffic-down"></i>下载</span><strong id="traffic-down"></strong></div>
+              <div><span><i class="traffic-up"></i>上传</span><strong id="traffic-up"></strong></div>
+            </div>
+            <div class="traffic-scope traffic-chart-meta">
+              <span id="traffic-coverage"></span>
+              <span id="traffic-point"></span>
+            </div>
+            <div id="traffic-chart" role="group" aria-label="每日流量"></div>
+            <div id="traffic-legacy-note" class="traffic-tip hidden"></div>
+          </div>
+        </div>
+
+        <div class="card traffic-card">
+          <div class="card-head">
+            <h2>流量明细</h2>
+            <div class="traffic-controls" id="traffic-dimensions" role="group" aria-label="汇总方式">
+              <button data-dimension="apps" aria-pressed="true">应用</button>
+              <button data-dimension="categories">分类</button>
+              <button data-dimension="destinations">目的地</button>
+              <button data-dimension="backends">出口</button>
+              <button data-dimension="routes">节点</button>
+            </div>
+          </div>
+          <div class="traffic-hint-bar" id="traffic-hint"></div>
+          <div class="table-wrap">
+            <table id="traffic-ranking" aria-label="按总流量从高到低排列">
+              <thead><tr><th id="traffic-column">应用</th><th>下载</th><th>上传</th><th>合计 ↓</th><th>占比</th></tr></thead>
+              <tbody id="traffic-rows"></tbody>
+            </table>
+          </div>
+          <button class="quiet hidden" id="traffic-more"></button>
+        </div>
+
+        <section id="traffic-source" class="hidden" aria-labelledby="traffic-source-title">
+          <details class="card-disclosure" id="traffic-source-fold">
+            <summary>
+              <div>
+                <span id="traffic-source-title">中转来源对照</span>
+                <span class="summary-meta" id="traffic-source-total"></span>
+              </div>
+            </summary>
+            <div class="disclosure-body" style="padding-top:12px">
+              <div class="traffic-scope" style="margin-bottom:10px">
+                <span>仅统计 Mac 扩展记录的已结束连接（<span id="traffic-source-period"></span>），不受上方筛选影响，与网关总量可能重叠。</span>
+                <span id="traffic-source-record"></span>
+              </div>
+              <div id="traffic-source-status" role="status" class="hidden"></div>
+              <div class="table-wrap">
+                <table id="traffic-source-table" aria-label="中转来源按应用汇总，展开查看域名">
+                  <thead><tr><th>应用</th><th>域名</th><th>分类</th><th>合计 ↓</th></tr></thead>
+                  <tbody id="traffic-source-rows"></tbody>
+                </table>
+              </div>
+              <button class="quiet hidden" id="traffic-source-more"></button>
+            </div>
+          </details>
+        </section>
+
+        <details class="card-disclosure">
+          <summary><span>统计口径与识别说明</span></summary>
+          <div class="disclosure-body traffic-help-list">
+            <p><strong>统计范围</strong>：仅记录经本机 ProxyGate 网关转发的 TCP 字节数（含网关自检），不含其他设备、UDP 或未走网关的直连流量，数据仅存本机且保留最近 30 天。</p>
+            <p><strong>应用与域名识别</strong>：优先从代理握手和 TLS SNI 读取真实域名，并结合本地进程表匹配应用；历史「IP 地址」或旧版过渡期采样数据无法事后反查。</p>
+            <p><strong>节点与倍率</strong>：macOS 可匹配 Clash Verge 实际命中节点并保留倍率标签，合计字节数按原始流量计算，不乘倍率。</p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="page-settings" class="hidden">
+      <header>
+        <h1>设置与接入</h1>
+        <span class="sub">本机偏好与排障工具</span>
+      </header>
+
+      <div class="settings-group-title">常规与代理</div>
+      <div class="settings-card">
+        <div class="setting-row">
+          <div>
+            <h2 id="autostart-title">开机运行</h2>
+            <p>登录系统后自动启动后台网关，保证代理和流量统计持续在线</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="autostart" aria-labelledby="autostart-title"><span class="switch-track"></span></label>
+        </div>
+
+        <div class="setting-row" id="terminal-row">
+          <div>
+            <h2 id="terminal-title">终端代理（curl / pip 等）</h2>
+            <p id="terminal-detail">正在读取</p>
+            <p id="terminal-shell-detail" class="sub"></p>
+          </div>
+          <div class="setting-actions">
+            <button id="terminal-shell-action" class="quiet hidden">接入 zsh</button>
+            <label class="switch"><input type="checkbox" id="terminal-proxy" aria-labelledby="terminal-title"><span class="switch-track"></span></label>
+          </div>
+        </div>
+
+        <div class="setting-row" id="update-row">
+          <div>
+            <h2>软件更新</h2>
+            <p id="update-detail">从 GitHub Releases 检查并一键安装最新桌面版</p>
+          </div>
+          <div class="setting-actions">
+            <button id="check-update">检查更新</button>
+            <button id="apply-update" class="primary hidden">立即更新</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group-title">接入与排障</div>
+      <div class="settings-card">
+        <div class="setting-row" id="bridge-row">
+          <div>
+            <h2>应用定向接入</h2>
+            <p id="bridge-detail">正在读取</p>
+            <p id="shadow-detail" class="sub"></p>
+          </div>
+          <button id="reconnect">重连接入</button>
+        </div>
+
+        <div class="setting-row" id="tun-row">
+          <div>
+            <h2>清理 TUN 路由残余</h2>
+            <p>误开 Clash TUN 导致国内打不开或飞鸟测速全红时，一键清理假 IP 路由并恢复系统代理</p>
+          </div>
+          <button id="purge-tun">一键清理</button>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <h2>诊断文件</h2>
+            <p>查看本机配置、运行状态、流量库与网关日志目录</p>
+          </div>
+          <button id="open-data">打开文件夹</button>
+        </div>
+      </div>
+
+      <details id="settings-advanced" class="card-disclosure settings-advanced">
+        <summary>
+          <div>
+            <span>高级设置</span>
+            <span class="summary-meta">统一代理端口与配置导入导出</span>
+          </div>
+        </summary>
+        <div class="disclosure-body">
+          <div class="setting-row">
+            <div>
+              <h2>统一代理入口</h2>
+              <p id="settings-address" class="address">—</p>
+              <p id="system-summary"></p>
+            </div>
+            <div class="setting-actions">
+              <input id="listen-port" class="input port-input" type="number" min="1" max="65535" aria-label="网关端口">
+              <button id="save-port">保存端口</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <h2>软件配置</h2>
+              <p>导入或导出代理软件列表与选择偏好，保留本机入口配置</p>
+            </div>
+            <div class="setting-actions">
+              <button id="import">导入</button>
+              <button id="export">导出</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div class="settings-footer">
+        <span>退出管理界面后，后台代理与流量统计仍会继续运行；关闭窗口仅收起到状态栏。</span>
+        <button id="quit" class="quiet">退出界面</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="edit-dialog"><form id="edit-form"><h2 id="dialog-title">添加代理软件</h2><input type="hidden" id="old-port"><label class="field">软件名称<input id="edit-name" class="input" maxlength="60" autocomplete="off" required placeholder="例如 Clash、宝可梦"></label><label class="field">本地 HTTP / 混合代理端口<input id="edit-port" class="input" type="number" min="1" max="65535" required placeholder="例如 7890"></label><div class="error" id="form-error" role="alert"></div><div class="dialog-actions"><button type="button" id="cancel-edit">取消</button><button type="submit" id="save-backend" class="primary">保存</button></div><button type="button" id="delete-backend" class="quiet danger" style="margin-top:12px">从列表移除</button></form></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script>
 const $=id=>document.getElementById(id);let state=null,ready=false,polling=false,busy=false;const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -152,7 +738,7 @@ function renderControls(st){$('probe').disabled=!st.managed||busy;$('add').disab
 function render(st){state=st;$('platform').textContent=st.platform;const pickedResult=(st.running&&st.picked)?st.results[st.picked_name+':'+st.picked]:null;const pickedSvcs=pickedResult?.services;const partial=Boolean(pickedSvcs&&pickedResult?.reachable&&!(pickedSvcs.openai?.healthy&&pickedSvcs.google?.healthy));let pending=st.running&&st.confirmation?.port===st.picked;let good=st.managed&&st.running&&st.picked&&!pending&&!st.path_warning&&!partial;let text=pending?'探测复核中':st.path_warning||(partial?(pickedResult?.note||'部分服务可用'):good?'代理运行中':st.running?'暂无可用出口':st.managed?'网关已停止':'等待接管');$('live').className='live '+(good?'good':'warn');$('live').lastElementChild.textContent=text;$('exit').textContent=st.picked_name||(st.legacy?'旧版网关正在运行':'暂无可用代理');$('address').textContent='127.0.0.1:'+st.listen_port;$('mode').textContent=st.preferred_port?'手动优先'+(st.preferred_port!==st.picked?' · 已回退':''):'自动选择';const exitSvcEl=$('exit-services');if(pickedSvcs&&st.running&&st.picked){const exitHTML=renderServicePills(pickedSvcs,'exit',true);if(render.exitHTML!==exitHTML){exitSvcEl.innerHTML=exitHTML;render.exitHTML=exitHTML}syncServiceMetrics(exitSvcEl,pickedSvcs,'exit');exitSvcEl.classList.remove('hidden')}else{exitSvcEl.classList.add('hidden');if(render.exitHTML){exitSvcEl.innerHTML='';render.exitHTML=''}}$('auto').classList.toggle('active',!st.preferred_port);$('settings-address').textContent='http://127.0.0.1:'+st.listen_port;$('system-summary').textContent=st.system_summary;if(document.activeElement!==$('listen-port'))$('listen-port').value=st.listen_port;$('discover').checked=st.auto_discover;$('autostart').checked=st.autostart;
 let notice=st.error||(!st.managed?'现有网关仍在运行。统一版尚未接管，当前连接保持原样。':'');if(st.preferred_port&&st.preferred_port!==st.picked&&st.running)notice='手动选择的代理暂不可用，已自动回退到可用出口。';$('notice').textContent=notice;$('notice').classList.toggle('hidden',!notice);
 const rowsHTML=st.backends.map(b=>{let r=st.results[b.name+':'+b.port]||{};let selected=st.picked===b.port&&st.running;let confirming=st.confirmation?.port===b.port;let isShadow=st.shadow_active&&st.shadow_port===b.port;let statusHTML='';if(!b.enabled||!st.running||isShadow||!r.services){let note=!b.enabled?'已停用':!st.running?'未运行':confirming?'探测复核中 · '+st.confirmation.attempt+'/'+st.confirmation.limit:isShadow?'兼容端口':r.note||'待探测';let cls=confirming?'warn':b.enabled&&st.running&&r.reachable?'good':r.note&&r.note.includes('被拒')?'warn':'';statusHTML='<span class="status '+cls+'">'+esc(note)+'</span>'+(r.latency_ms!=null&&b.enabled&&st.running&&!isShadow?'<div class="sub" style="margin-top:3px" data-latency-port="'+b.port+'">— ms</div>':'')}else{const bothOk=Boolean(r.services.openai?.healthy&&r.services.google?.healthy);const noteText=confirming?'探测复核中 · '+st.confirmation.attempt+'/'+st.confirmation.limit:bothOk?'':(r.note||'');const noteCls=confirming?'warn':!r.reachable?'fail':'warn';statusHTML=renderServicePills(r.services,String(b.port),true)+(noteText?'<div class="svc-note '+noteCls+'">'+esc(noteText)+'</div>':'')}return '<tr class="'+(selected?'row-selected':'')+'"><td><div class="software"><span class="monogram">'+esc(b.name.slice(0,1).toUpperCase())+'</span><span>'+esc(b.name)+(selected?'<small class="badge">使用中</small>':'')+(b.discovered?'<small class="badge">新发现</small>':'')+'</span></div></td><td class="port">'+b.port+'</td><td>'+statusHTML+'</td><td><div class="row-actions">'+(b.discovered?'<button data-action="adopt" data-port="'+b.port+'">加入列表</button>':'<button data-action="select" data-port="'+b.port+'" '+(!b.enabled||(selected&&st.preferred_port===b.port)?'disabled':'')+'>'+ (selected&&st.preferred_port===b.port?'已选择':'选择')+'</button><button class="quiet" data-action="toggle" data-port="'+b.port+'">'+(b.enabled?'停用':'启用')+'</button><button class="quiet" data-action="edit" data-port="'+b.port+'">编辑</button>')+'</div></td></tr>'}).join('')||'<tr><td colspan="4" class="empty">添加正在使用的代理软件，或开启自动发现</td></tr>';
-if(render.rowsHTML!==rowsHTML){$('rows').innerHTML=rowsHTML;render.rowsHTML=rowsHTML}for(const b of st.backends){const r=st.results[b.name+':'+b.port];if(r?.services){syncServiceMetrics($('rows'),r.services,String(b.port))}else{const el=document.querySelector('[data-latency-port="'+b.port+'"]');if(el&&r?.latency_ms!=null)el.textContent=r.latency_ms+' ms'}}
+if(render.rowsHTML!==rowsHTML){const rowsEl=$('rows');const focused=rowsEl.contains(document.activeElement)?document.activeElement.dataset:null;rowsEl.innerHTML=rowsHTML;render.rowsHTML=rowsHTML;if(focused?.action&&focused?.port){const same=rowsEl.querySelector('button[data-action="'+CSS.escape(focused.action)+'"][data-port="'+CSS.escape(focused.port)+'"]:not(:disabled)');same?.focus({preventScroll:true})}}for(const b of st.backends){const r=st.results[b.name+':'+b.port];if(r?.services){syncServiceMetrics($('rows'),r.services,String(b.port))}else{const el=document.querySelector('[data-latency-port="'+b.port+'"]');if(el&&r?.latency_ms!=null)el.textContent=r.latency_ms+' ms'}}
 $('count').textContent=st.backends.length+' 个入口';$('logs').textContent=st.logs.join('\n')||'暂无日志';$('bridge-summary').textContent=st.bridge.label;$('bridge-detail').textContent=st.bridge.label+(st.bridge.port?' · 统一入口 '+st.bridge.port:'');$('shadow-detail').textContent=st.shadow_active?'兼容入口 '+st.shadow_port+' 运行中':'';$('bridge-row').classList.toggle('hidden',!st.bridge.supported);$('tun-row').classList.toggle('hidden',!st.bridge.supported);const tm=st.terminal||{enabled:Boolean(st.terminal_proxy),active:false,short:st.terminal_proxy?'待就绪':'已关闭',detail:'',shell_supported:false,shell_installed:false,shell_detail:''};$('toggle-terminal').textContent='终端代理：'+(tm.sync_error&&tm.enabled?'异常':tm.active?'已开':tm.enabled?'待就绪':'已关');$('toggle-terminal').classList.toggle('active',Boolean(tm.enabled));$('toggle-terminal').setAttribute('aria-pressed',String(Boolean(tm.enabled)));$('terminal-proxy').checked=Boolean(tm.enabled);$('terminal-detail').textContent=tm.detail;$('terminal-shell-detail').textContent=tm.shell_detail;$('terminal-shell-action').classList.toggle('hidden',!tm.shell_supported);$('terminal-shell-action').textContent=tm.shell_installed?'移除接入':'接入 zsh';renderControls(st)}
 let managerVisible=true;
 function setManagerVisible(visible){
@@ -168,9 +754,9 @@ async function refresh(){if(!ready||polling)return;polling=true;try{render(await
 function edit(row){$('delete-backend').classList.toggle('hidden',!row||row.discovered);$('old-port').value=row&&!row.discovered?row.port:'';$('edit-name').value=row&&!row.discovered?row.name:'';$('edit-port').value=row?row.port:'';$('dialog-title').textContent=row&&!row.discovered?'编辑代理软件':'添加代理软件';$('form-error').textContent='';$('edit-dialog').showModal();$('edit-name').focus()}
 $('add').onclick=()=>edit(null);$('cancel-edit').onclick=()=>$('edit-dialog').close();$('edit-form').onsubmit=async e=>{e.preventDefault();const r=await call('saveBackend',[$('old-port').value,$('edit-name').value,$('edit-port').value],$('save-backend'));if(r.ok)$('edit-dialog').close();else $('form-error').textContent=r.msg};
 $('rows').onclick=async e=>{const btn=e.target.closest('button');if(!btn||btn.disabled||!state?.managed)return;const p=Number(btn.dataset.port),b=state.backends.find(x=>x.port===p);if(btn.dataset.action==='edit'||btn.dataset.action==='adopt'){edit(b);return}if(btn.dataset.action==='select')await call('selectBackend',[p],btn);if(btn.dataset.action==='toggle')await call('toggleBackend',[p],btn)};
-$('edit-form').insertAdjacentHTML('beforeend','<button type="button" id="delete-backend" class="quiet danger" style="margin-top:12px">从列表移除</button>');$('delete-backend').onclick=async()=>{if(!$('old-port').value)return;let r=await call('removeBackend',[$('old-port').value],$('delete-backend'));if(r.ok)$('edit-dialog').close()};$('edit-dialog').addEventListener('toggle',()=>{$('delete-backend').classList.toggle('hidden',!$('old-port').value)});
-$('nav-proxies').onclick=()=>page('proxies');$('nav-settings').onclick=()=>page('settings');$('go-settings').onclick=()=>page('settings');
-$('toggle-terminal').onclick=()=>call('setTerminalProxy',[!Boolean(state?.terminal?.enabled??state?.terminal_proxy)],$('toggle-terminal'));$('terminal-proxy').onchange=e=>call('setTerminalProxy',[e.target.checked]);$('terminal-shell-action').onclick=()=>{const installed=Boolean(state?.terminal?.shell_installed);if(installed&&!confirm('将从 ~/.zshrc 移除 ProxyGate 同步钩子并关闭终端代理，继续？'))return;call(installed?'uninstallTerminalHook':'installTerminalHook',[],$('terminal-shell-action'))};$('probe').onclick=()=>call('command',['refresh'],$ ('probe'));$('toggle-gateway').onclick=()=>{if(state?.running&&!confirm('停止后，新连接将暂时无法通过网关。继续停止？'))return;call('command',[state?.running?'stop':'start'],$ ('toggle-gateway'))};$('auto').onclick=()=>call('selectBackend',[null],$('auto'));$('discover').onchange=e=>call('setAutoDiscover',[e.target.checked]);$('autostart').onchange=e=>call('setAutostart',[e.target.checked]);$('save-port').onclick=()=>call('setListenPort',[$('listen-port').value],$('save-port'));$('reconnect').onclick=()=>call('reconnectBridge',[],$('reconnect'));$('purge-tun').onclick=()=>call('purgeTun',[],$('purge-tun'));$('import').onclick=()=>call('importConfig',[],$('import'));$('export').onclick=()=>call('exportConfig',[],$('export'));$('open-data').onclick=()=>call('openData',[],$('open-data'));$('check-update').onclick=async()=>{const r=await call('checkUpdate',[],$('check-update'));if(r.ok){$('update-detail').textContent=r.msg;$('apply-update').classList.toggle('hidden',!r.has_update)}};$('apply-update').onclick=async()=>{const r=await call('applyUpdate',[],$('apply-update'));if(r.ok){$('update-detail').textContent=r.msg;if(!r.restarting)$('apply-update').classList.add('hidden')}};
+$('delete-backend').onclick=async()=>{if(!$('old-port').value)return;let r=await call('removeBackend',[$('old-port').value],$('delete-backend'));if(r.ok)$('edit-dialog').close()};$('edit-dialog').addEventListener('toggle',()=>{$('delete-backend').classList.toggle('hidden',!$('old-port').value)});
+$('nav-proxies').onclick=()=>page('proxies');$('nav-settings').onclick=()=>page('settings');$('go-settings').onclick=()=>{page('settings');if(state&&!state.bridge?.supported)$('settings-advanced').open=true};
+$('toggle-terminal').onclick=()=>call('setTerminalProxy',[!Boolean(state?.terminal?.enabled??state?.terminal_proxy)],$('toggle-terminal'));$('terminal-proxy').onchange=e=>call('setTerminalProxy',[e.target.checked]);$('terminal-shell-action').onclick=()=>{const installed=Boolean(state?.terminal?.shell_installed);if(installed&&!confirm('将从 ~/.zshrc 移除 ProxyGate 同步钩子并关闭终端代理，继续？'))return;call(installed?'uninstallTerminalHook':'installTerminalHook',[],$('terminal-shell-action'))};$('probe').onclick=()=>call('command',['refresh'],$('probe'));$('toggle-gateway').onclick=()=>{if(state?.running&&!confirm('停止后，新连接将暂时无法通过网关。继续停止？'))return;call('command',[state?.running?'stop':'start'],$('toggle-gateway'))};$('auto').onclick=()=>call('selectBackend',[null],$('auto'));$('discover').onchange=e=>call('setAutoDiscover',[e.target.checked]);$('autostart').onchange=e=>call('setAutostart',[e.target.checked]);$('save-port').onclick=()=>call('setListenPort',[$('listen-port').value],$('save-port'));$('reconnect').onclick=()=>call('reconnectBridge',[],$('reconnect'));$('purge-tun').onclick=()=>call('purgeTun',[],$('purge-tun'));$('import').onclick=()=>call('importConfig',[],$('import'));$('export').onclick=()=>call('exportConfig',[],$('export'));$('open-data').onclick=()=>call('openData',[],$('open-data'));$('check-update').onclick=async()=>{const r=await call('checkUpdate',[],$('check-update'));if(r.ok){$('update-detail').textContent=r.msg;$('apply-update').classList.toggle('hidden',!r.has_update)}};$('apply-update').onclick=async()=>{const r=await call('applyUpdate',[],$('apply-update'));if(r.ok){$('update-detail').textContent=r.msg;if(!r.restarting)$('apply-update').classList.add('hidden')}};
 $('quit').onclick=()=>call('quitApp');window.addEventListener('pywebviewready',()=>{
   ready=true;
   let timer;
