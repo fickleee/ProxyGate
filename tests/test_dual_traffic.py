@@ -38,9 +38,19 @@ class DualTrafficTests(unittest.TestCase):
 
     def pair(self):
         sockets = socket.socketpair()
+        def _close(a, b):
+            for sock in (a, b):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    sock.close()
+                except OSError:
+                    pass
         for sock in sockets:
             sock.settimeout(3)
-            self.addCleanup(sock.close)
+        self.addCleanup(_close, sockets[0], sockets[1])
         return sockets
 
     def refresh(self, primary, backup):
@@ -95,7 +105,10 @@ class DualTrafficTests(unittest.TestCase):
             self.assertEqual(get_traffic(self.root)["up"], len(self.request))
             # A faster healthy route in the same region must leave this tunnel alive.
             fast = make_dual_result(oa_lat=30, gg_lat=30)
-            self.refresh(make_dual_result(oa_lat=500, gg_lat=500), fast)
+            slow = make_dual_result(oa_lat=900, gg_lat=900)
+            self.gate._last_switch_at = 0.0
+            for _ in range(4):
+                self.refresh(slow, fast)
             self.assertEqual(self.gate.picked, (7892, "Backup"))
             self.meter.finish.assert_not_called()
             self.exchange(b"tail", b"reply")

@@ -21,7 +21,8 @@ def selected_latency(status):
     if not status or not status.get("running") or not status.get("picked") or status.get("error"):
         return None
     age = status.get("probe_age_seconds")
-    if age is None or age > max(30, status.get("probe_interval", 10) * 2 + 5):
+    cadence = status.get("probe_cadence") or status.get("probe_interval", 10)
+    if age is None or age > max(30, cadence * 2 + 5):
         return None
     if path_warning(status) or (status.get("confirmation") or {}).get("port") == status["picked"]:
         return None
@@ -80,7 +81,13 @@ def _service_presentation(result):
         if oa_ok:
             if gg.get("failure_kind") == "region":
                 reg = gg.get("region")
+                if gg.get("stage") == "Google 分流校验":
+                    return "amber", ("仅 OpenAI 可达 · Google 分流不支持 %s" % reg if reg else "仅 OpenAI 可达 · Google 分流地区不支持")
                 return "amber", ("仅 OpenAI 可达 · Gemini 不支持 %s" % reg if reg else "仅 OpenAI 可达 · Gemini 地区不支持")
+            if gg.get("failure_kind") == "captcha":
+                if gg.get("stage") == "Google 分流校验":
+                    return "amber", "仅 OpenAI 可达 · Google 分流触发风控"
+                return "amber", "仅 OpenAI 可达 · Gemini 触发风控"
             return "amber", "仅 OpenAI 可达 · Gemini 不可达"
         if gg_ok:
             return "amber", "仅 Gemini 可达 · OpenAI 不可达"
@@ -113,7 +120,7 @@ def tray_presentation(status):
         color, message = "amber", "服务检测异常"
     elif status.get("probe_age_seconds") is None:
         color, message = "amber", "正在检测服务连接"
-    elif status["probe_age_seconds"] > max(30, status.get("probe_interval", 10) * 2 + 5):
+    elif status["probe_age_seconds"] > max(30, (status.get("probe_cadence") or status.get("probe_interval", 10)) * 2 + 5):
         color, message = "amber", "服务检测结果待更新"
     elif not status.get("picked"):
         color, message = "red", "暂无可用出口"

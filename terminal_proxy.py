@@ -557,7 +557,8 @@ def terminal_proxy_summary(data_dir, enabled, running, picked, listen_port,
         detail = "已开启 · 等待网关就绪（当前暂回退直连，避免终端卡住）"
         short = "待就绪"
     else:
-        detail = "已关闭 · 终端命令行默认直连（不影响 Codex / Antigravity 定向接入）"
+        detail = ("已关闭 · 终端命令行默认直连（不影响 Codex / Antigravity 定向接入）"
+                  if IS_MAC else "已关闭 · 终端命令行默认直连")
         short = "已关闭"
     if IS_MAC or rc_path is not None:
         if is_isolated() and rc_path is None:

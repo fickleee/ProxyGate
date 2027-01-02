@@ -256,6 +256,7 @@ class UpdaterTests(unittest.TestCase):
 
             ps_script = (plan_path.parent / "apply_win.ps1").read_text(encoding="utf-8")
             self.assertIn("if (Test-Path -LiteralPath $target)", ps_script)
+            self.assertIn("$st.running -eq $true", ps_script)
             self.assertIn("Restore-Previous", ps_script)
 
     @unittest.skipUnless(sys.platform == "darwin", "POSIX shell execution for macOS updater script")
@@ -277,7 +278,7 @@ class UpdaterTests(unittest.TestCase):
             target_app.mkdir(); (target_app / "marker").write_text("old", encoding="utf-8")
             stage_app.mkdir(); (stage_app / "marker").write_text("new", encoding="utf-8")
             work_dir.mkdir()
-            status_file.write_text('{"version": "2.1.15"}', encoding="utf-8")
+            status_file.write_text('{"version": "2.1.15", "running": true}', encoding="utf-8")
 
             script = work_dir / "apply_mac.sh"
             script.write_text(updater.build_macos_update_script(), encoding="utf-8")

@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from proxygate_core import VERSION, atomic_json
-from runtime import CONTROL, DATA_DIR, FROZEN, IS_MAC, IS_WIN, RESOURCE_DIR, read_status, request
+from runtime import DATA_DIR, FROZEN, IS_MAC, IS_WIN, RESOURCE_DIR, read_status, request
 
 RELEASE_BASE_URL = "https://github.com/fickleee/ProxyGate/releases/download/desktop"
 ALLOWED_HOSTS = ("github.com", ".githubusercontent.com")
@@ -394,7 +394,7 @@ gui_alive() {
 HEALTHY=0
 k=0
 while [ "$k" -lt 30 ]; do
-  if gui_alive && [ -f "$STATUS_FILE" ] && grep -E '"version"[[:space:]]*:[[:space:]]*"'"$EXPECTED_VER"'"' "$STATUS_FILE" >/dev/null 2>&1; then
+  if gui_alive && [ -f "$STATUS_FILE" ] && grep -E '"version"[[:space:]]*:[[:space:]]*"'"$EXPECTED_VER"'"' "$STATUS_FILE" >/dev/null 2>&1 && grep -E '"running"[[:space:]]*:[[:space:]]*true([[:space:],}]|$)' "$STATUS_FILE" >/dev/null 2>&1; then
     HEALTHY=1
     break
   fi
@@ -509,7 +509,7 @@ try {
         if (Test-Path -LiteralPath $statusFile) {
             try {
                 $st = [System.IO.File]::ReadAllText($statusFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-                if ([string]$st.version -eq $expectedVer) {
+                if (([string]$st.version -eq $expectedVer) -and ($st.running -eq $true)) {
                     $healthy = $true
                     break
                 }

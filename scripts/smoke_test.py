@@ -60,13 +60,13 @@ def main():
         if not openssl:
             openssl=next((p for p in ['C:/Program Files/Git/usr/bin/openssl.exe','C:/Program Files/OpenSSL/bin/openssl.exe'] if Path(p).exists()),None)
         if not openssl:raise RuntimeError('OpenSSL is required by the isolated smoke test')
-        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=api.openai.com','-addext','subjectAltName=DNS:api.openai.com,DNS:gemini.google.com'],capture_output=True,check=True)
+        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=api.openai.com','-addext','subjectAltName=DNS:api.openai.com,DNS:gemini.google.com,DNS:www.google.com'],capture_output=True,check=True)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
         response_code=data/'smoke-http-status';response_code.write_text('401',encoding='ascii')
         google_response_code=data/'smoke-google-http-status';google_response_code.write_text('200',encoding='ascii')
         google_region=data/'smoke-google-region';google_region.write_text('Chiyoda City, Tokyo, Japan',encoding='utf-8')
         response_delay=data/'smoke-delay-ms';response_delay.write_text('0',encoding='ascii')
-        counts={'tls_probes':0,'forwarded_requests':0}
+        counts={'tls_probes':0,'domain_check_probes':0,'forwarded_requests':0}
         close_after_connect = threading.Event()
         class ProxyHandler(socketserver.BaseRequestHandler):
             def handle(self):
@@ -78,12 +78,21 @@ def main():
                 if payload.startswith(b'CONNECT '):
                     first_line=payload.split(b'\r\n',1)[0].decode('ascii',errors='ignore')
                     is_google='gemini.google.com' in first_line
+                    is_domain_check='www.google.com' in first_line
                     sock.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
                     if close_after_connect.is_set():
                         sock.recv(4096)
                         return
                     with context.wrap_socket(sock,server_side=True) as secured:
                         req_text=secured.recv(4096).decode('ascii',errors='ignore');counts['tls_probes']+=1
+                        if is_domain_check:
+                            if 'GET /searchdomaincheck?format=domain&type=chrome ' not in req_text:
+                                secured.sendall(b'HTTP/1.1 404 Wrong Path\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                                return
+                            counts['domain_check_probes']+=1
+                            body=b'.google.co.jp\n'
+                            secured.sendall(('HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%len(body)).encode()+body)
+                            return
                         expected_req='POST /_/BardChatUi/data/batchexecute?rpcids=K4WWud&hl=en ' if is_google else 'GET /v1/models '
                         if expected_req not in req_text:
                             secured.sendall(b'HTTP/1.1 404 Wrong Path\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
@@ -144,9 +153,9 @@ def main():
             if gui.wait(timeout=20) != 0:raise RuntimeError(f"GUI exited with code {gui.returncode}")
             screenshot=data/'gui-smoke.png'
             if screenshot.exists():shutil.copy2(screenshot,args.output/'native-window.png')
-            final={'packaged_engine':True,'tls_eof_grace':True,'gateway_path_checked':True,'native_gui':ui,'tls_probes':counts['tls_probes'],
+            final={'packaged_engine':True,'tls_eof_grace':True,'gateway_path_checked':True,'native_gui':ui,'tls_probes':counts['tls_probes'],'domain_check_probes':counts['domain_check_probes'],
                    'forwarded_requests':counts['forwarded_requests'],'status_read_after_gui_exit':bool(runtime.read_status())}
-            assert final['tls_probes']>0 and final['forwarded_requests']>0 and final['status_read_after_gui_exit']
+            assert final['tls_probes']>0 and final['domain_check_probes']>0 and final['forwarded_requests']>0 and final['status_read_after_gui_exit']
             (args.output/'smoke.json').write_text(json.dumps(final,ensure_ascii=False,indent=2),encoding='utf-8')
             print(json.dumps(final))
         finally:
